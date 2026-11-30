@@ -445,6 +445,55 @@ final class FlagTypeTests: FlagEvaluatorTestCase {
     }
 }
 
+// MARK: - Deallocated mid-request
+
+final class FlagDeallocationTests: FlagEvaluatorTestCase {
+
+    private func released(
+        _ read: (Flags, @escaping (FlagDetail) -> Void) -> Void
+    ) -> FlagDetail? {
+        var flags: Flags? = makeFlags()
+        weak var weakFlags = flags
+        var out: FlagDetail?
+        remote.hold = true
+        read(flags!) { out = $0 }
+        flags = nil
+        XCTAssertNil(weakFlags, "the test must actually deallocate Flags")
+        remote.release()
+        return out
+    }
+
+    private func read(_ flags: Flags, disableExposure: Bool, _ done: @escaping (FlagDetail) -> Void) {
+        flags.detail(
+            key: "k", context: FlagContext(userId: "u-1"), sessionId: "se-1",
+            defaultValue: .string("fallback"), disableExposure: disableExposure, completion: done)
+    }
+
+    func testAnEvaluateReadStillCompletesWithAGeneralErrorWhenFlagsIsGone() {
+        let result = released { read($0, disableExposure: false, $1) }
+        XCTAssertEqual(result?.reason, .error)
+        XCTAssertEqual(result?.errorCode, .general)
+        XCTAssertEqual(result?.value, .string("fallback"))
+    }
+
+    func testAnUnexposedReadStillCompletesWithAGeneralErrorWhenFlagsIsGone() {
+        let result = released { read($0, disableExposure: true, $1) }
+        XCTAssertEqual(result?.reason, .error)
+        XCTAssertEqual(result?.errorCode, .general)
+    }
+
+    func testAPrefetchStillCompletesWhenFlagsIsGone() {
+        var flags: Flags? = makeFlags()
+        var out: FlagValues?
+        remote.hold = true
+        flags!.all(context: FlagContext(userId: "u-1"), sessionId: "se-1") { out = $0 }
+        flags = nil
+        remote.release()
+        XCTAssertNotNil(out, "the caller's completion must fire")
+        XCTAssertEqual(out?.count, 0)
+    }
+}
+
 // MARK: - disableExposure (/flags/all with one key)
 
 final class FlagUnexposedReadTests: FlagEvaluatorTestCase {
@@ -513,6 +562,44 @@ final class FlagCacheTests: FlagEvaluatorTestCase {
         remote.now += 1
         _ = detail(flags)
         XCTAssertEqual(remote.calls(to: .evaluate).count, 3, "older than 60 s asks again")
+    }
+
+    func testAnExposedReadAfterAnUnexposedPrefetchStillSendsItsExposure() {
+        let flags = makeFlags()
+        _ = detail(flags, "warmup")
+        remote.connect()
+        remote.reply(.all, FakeFlagRemote.ok(#"{"flags":[{"key":"k","value":"B","variationId":1}]}"#))
+        remote.reply(.evaluate, served)
+
+        XCTAssertEqual(detail(flags, disableExposure: true)?.value, .string("B"))
+        XCTAssertEqual(detail(flags)?.value, .string("B"))
+
+        XCTAssertEqual(remote.calls(to: .evaluate).filter { $0.body["key"] as? String == "k" }.count, 1)
+        XCTAssertEqual(remote.calls(to: .all).count, 1)
+    }
+
+    func testAnUnexposedReadIsServedFromAnExposedAnswerWithoutARequest() {
+        let flags = makeFlags()
+        _ = detail(flags, "warmup")
+        remote.connect()
+        remote.reply(.evaluate, served)
+        _ = detail(flags)
+
+        XCTAssertEqual(detail(flags, disableExposure: true)?.value, .string("B"))
+        XCTAssertTrue(remote.calls(to: .all).isEmpty)
+    }
+
+    func testAnExposedReadAfterTheExposureWasSentIsNotExposedAgain() {
+        let flags = makeFlags()
+        _ = detail(flags, "warmup")
+        remote.connect()
+        remote.reply(.all, FakeFlagRemote.ok(#"{"flags":[{"key":"k","value":"B","variationId":1}]}"#))
+        remote.reply(.evaluate, served)
+        _ = detail(flags, disableExposure: true)
+        _ = detail(flags)
+        _ = detail(flags)
+
+        XCTAssertEqual(remote.calls(to: .evaluate).filter { $0.body["key"] as? String == "k" }.count, 1)
     }
 
     func testTheCacheIsPerPerson() {

@@ -263,6 +263,9 @@ final class Flags {
         let started: Date
         /// False when the stream was down, or dropped the key, while the read was in flight.
         let trusted: Bool
+        /// False for a `/flags/all` read: it recorded no exposure, so it cannot stand in for a read
+        /// that must expose.
+        let exposed: Bool
     }
 
     /// Reads in flight, so a drop that lands mid-request keeps its answer from being trusted.
@@ -352,7 +355,7 @@ final class Flags {
 
         stream.start()
         let id = cacheID(key, context)
-        if let fresh = fresh(id) {
+        if let fresh = fresh(id, exposing: !disableExposure) {
             return completion(Flags.typed(fresh, defaultValue))
         }
 
@@ -362,7 +365,10 @@ final class Flags {
         locked { pending[ObjectIdentifier(read)] = read }
 
         let finish: (FlagAnswer?, FlagError?) -> Void = { [weak self] answer, error in
-            guard let self else { return completion(FlagDetail(value: defaultValue, reason: .error)) }
+            guard let self else {
+                return completion(
+                    FlagDetail(value: defaultValue, reason: .error, errorCode: .general))
+            }
             let stale: Bool = self.locked {
                 self.pending[ObjectIdentifier(read)] = nil
                 return read.stale
@@ -370,7 +376,7 @@ final class Flags {
             completion(
                 self.settle(
                     id: id, key: key, answer: answer, error: error, defaultValue: defaultValue,
-                    started: started, trusted: trusted && !stale))
+                    started: started, trusted: trusted && !stale, exposed: !disableExposure))
         }
 
         if disableExposure {
@@ -384,7 +390,7 @@ final class Flags {
 
     private func settle(
         id: CacheID, key: String, answer: FlagAnswer?, error: FlagError?,
-        defaultValue: JSONValue, started: Date, trusted: Bool
+        defaultValue: JSONValue, started: Date, trusted: Bool, exposed: Bool
     ) -> FlagDetail {
         if let error {
             if Flags.fallbackKinds.contains(error.kind), let cached = recall(id) {
@@ -407,7 +413,8 @@ final class Flags {
             // Off, killed or not targeted: forgotten, so an outage cannot serve the old value.
             forget(id)
         } else {
-            remember(id, key: key, answer: answer, started: started, trusted: trusted)
+            remember(
+                id, key: key, answer: answer, started: started, trusted: trusted, exposed: exposed)
         }
         return Flags.typed(answer, defaultValue)
     }
@@ -483,7 +490,7 @@ final class Flags {
         body["key"] = key
         if let sessionId, !sessionId.isEmpty { body["sessionId"] = sessionId }
         deps.post(.evaluate, body) { [weak self] reply in
-            guard let self else { return }
+            guard let self else { return completion(nil, nil) }
             switch reply {
             case .failed(let kind, let status):
                 completion(nil, self.failed(FlagError(key: key, kind: kind, status: status)))
@@ -503,7 +510,7 @@ final class Flags {
         var body = identified(context)
         if let keys { body["keys"] = keys }
         deps.post(.all, body) { [weak self] reply in
-            guard let self else { return }
+            guard let self else { return completion([], nil) }
             switch reply {
             case .failed(let kind, let status):
                 completion([], self.failed(FlagError(key: errorKey, kind: kind, status: status)))
@@ -562,11 +569,13 @@ final class Flags {
         return CacheID(key: key, profile: false, id: context.userId)
     }
 
-    private func fresh(_ id: CacheID) -> FlagAnswer? {
+    /// - Parameter exposing: the read must record an exposure, so an answer that came from a
+    ///   non-exposing `/flags/all` read is not served: the read goes to `/flags/evaluate` instead.
+    private func fresh(_ id: CacheID, exposing: Bool) -> FlagAnswer? {
         guard stream.connected else { return nil }
         let now = deps.now()
         return locked {
-            guard let entry = cache[id], entry.trusted else { return nil }
+            guard let entry = cache[id], entry.trusted, entry.exposed || !exposing else { return nil }
             if entry.started < connectedAt || now.timeIntervalSince(entry.at) > Flags.freshTTL {
                 return nil
             }
@@ -587,11 +596,12 @@ final class Flags {
     }
 
     private func remember(
-        _ id: CacheID, key: String, answer: FlagAnswer, started: Date, trusted: Bool
+        _ id: CacheID, key: String, answer: FlagAnswer, started: Date, trusted: Bool, exposed: Bool
     ) {
         let at = deps.now()
         locked {
-            cache[id] = Entry(key: key, answer: answer, at: at, started: started, trusted: trusted)
+            cache[id] = Entry(
+                key: key, answer: answer, at: at, started: started, trusted: trusted, exposed: exposed)
             if cache.count > deps.cacheMax,
                 let oldest = cache.min(by: { $0.value.at < $1.value.at })?.key
             {

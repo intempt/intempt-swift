@@ -303,6 +303,8 @@ a rename, not new work.
 > **Owner: the PO.** Required before any SDK publishes this surface: a product change on brain
 > recording the reversal. Until that lands, treat this section as an engineering proposal that
 > the code happens to implement, not as settled product scope.
+**2026-11-27 (Beso, SDK-ALIGN rulings D13 and D20): the 2026-08-15 removal of choose and flags from the mobile and server SDKs is superseded.** Flags are read by key and experiments and personalizations by `choose()`, in every SDK.
+
 This supersedes the 2026-08-15 decision recorded here, which read *"There is no
 server-side support for experiment and personalization assignment on mobile SDKs or
 server SDKs. Assignment is an intemptjs capability. No SDK should expose it."*

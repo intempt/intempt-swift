@@ -95,7 +95,6 @@ final class MockSession: URLSessionProtocol {
         }
     }
 
-    /// Releases every held completion.
     private var _streamRequests: [URLRequest] = []
     var streamRequests: [URLRequest] { lock.withLock { _streamRequests } }
 
@@ -105,6 +104,7 @@ final class MockSession: URLSessionProtocol {
         return StreamHandle {}
     }
 
+    /// Releases every held completion.
     func releaseDeferred() {
         let held: [() -> Void] = lock.withLock {
             let p = pending
