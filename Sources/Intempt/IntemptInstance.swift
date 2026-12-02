@@ -66,6 +66,15 @@ public final class IntemptInstance {
         useIPAddressForGeolocation: Bool = true
     ) throws -> IntemptInstance {
         let credentials = try IntemptCredentials(apiKey: apiKey)
+        return try register(
+            credentials: credentials, orgId: orgId, projectId: projectId, sourceId: sourceId,
+            instanceName: instanceName, useIPAddressForGeolocation: useIPAddressForGeolocation)
+    }
+
+    private static func register(
+        credentials: IntemptCredentials, orgId: String, projectId: String, sourceId: String,
+        instanceName: String, useIPAddressForGeolocation: Bool
+    ) throws -> IntemptInstance {
         for (value, field) in [(orgId, "orgId"), (projectId, "projectId"), (sourceId, "sourceId")] {
             guard !value.trimmingCharacters(in: .whitespaces).isEmpty else {
                 throw IntemptError.missingConfiguration(field: field)
@@ -103,6 +112,28 @@ public final class IntemptInstance {
             created.flusher.startTimer()
             return created
         }
+    }
+
+    /// Initializes from a per-source token; org, project and source come from its claims.
+    ///
+    /// - Parameter apiKey: Exists only so passing both credentials is a reported error
+    ///   (`IntemptError.conflictingCredentials`) instead of a silent precedence choice.
+    /// - Throws: `IntemptError.malformedSourceToken` if the token cannot be decoded or lacks an
+    ///   `org`, `project` or `source` claim.
+    @discardableResult
+    public static func initialize(
+        token: String,
+        apiKey: String? = nil,
+        instanceName: String = "default",
+        useIPAddressForGeolocation: Bool = true
+    ) throws -> IntemptInstance {
+        guard apiKey == nil else { throw IntemptError.conflictingCredentials }
+        let credentials = try IntemptCredentials(token: token)
+        let claims = credentials.claims!
+        return try register(
+            credentials: credentials, orgId: claims.org, projectId: claims.project,
+            sourceId: claims.source, instanceName: instanceName,
+            useIPAddressForGeolocation: useIPAddressForGeolocation)
     }
 
     public static func mainInstance() -> IntemptInstance? {

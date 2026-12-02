@@ -103,7 +103,10 @@ final class Network {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(credentials.basicAuthHeader, forHTTPHeaderField: "Authorization")
+        request.setValue(credentials.authorizationHeader, forHTTPHeaderField: "Authorization")
+        if let appId = credentials.appId {
+            request.setValue(appId, forHTTPHeaderField: "X-Intempt-App-Id")
+        }
         request.setValue("intempt-swift/\(Intempt.sdkVersion)", forHTTPHeaderField: "User-Agent")
         request.httpBody = data
         if let timeout { request.timeoutInterval = timeout }
@@ -129,7 +132,10 @@ final class Network {
         request.timeoutInterval = Network.streamIdleTimeout
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        request.setValue(credentials.basicAuthHeader, forHTTPHeaderField: "Authorization")
+        request.setValue(credentials.authorizationHeader, forHTTPHeaderField: "Authorization")
+        if let appId = credentials.appId {
+            request.setValue(appId, forHTTPHeaderField: "X-Intempt-App-Id")
+        }
         request.setValue("intempt-swift/\(Intempt.sdkVersion)", forHTTPHeaderField: "User-Agent")
         return session.openStream(request, handlers: handlers)
     }
