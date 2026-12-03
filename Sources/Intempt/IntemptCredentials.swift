@@ -17,6 +17,7 @@ import Foundation
 struct IntemptCredentials: Equatable {
     let prefix: String
     let secret: String
+    private let isSourceToken: Bool
 
     /// Splits on the FIRST dot only — a secret may itself contain dots, and
     /// truncating it would authenticate with a partial credential.
@@ -37,6 +38,61 @@ struct IntemptCredentials: Equatable {
         }
         prefix = String(parts[0])
         secret = String(parts[1])
+        isSourceToken = false
+    }
+
+    /// Per-source client token (contracts.md C-7.2): `<header>.<payload>.<signature>`.
+    /// Only the payload is read, for org/project/source. The signature is not checked: the
+    /// server verifies it on every request and the SDK holds no key to do so.
+    init(token: String) throws {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let segments = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+        guard segments.count == 3, !segments.contains(where: \.isEmpty) else {
+            throw IntemptError.malformedSourceToken(
+                reason: "expected <header>.<payload>.<signature>")
+        }
+        var base64 = segments[1].replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
+        guard let data = Data(base64Encoded: base64),
+            let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            throw IntemptError.malformedSourceToken(reason: "payload is not base64url JSON")
+        }
+        // NSNumber is accepted because a source id is a 64-bit long; String(describing:) keeps
+        // it exact where a Double round-trip would not.
+        func claim(_ name: String) throws -> String {
+            let raw = payload[name]
+            let value = (raw as? String) ?? (raw as? NSNumber).map { "\($0)" }
+            guard let value, !value.trimmingCharacters(in: .whitespaces).isEmpty else {
+                throw IntemptError.malformedSourceToken(reason: "claim \"\(name)\" is missing")
+            }
+            return value
+        }
+        let parsed = TokenClaims(
+            org: try claim("org"), project: try claim("project"), source: try claim("source"))
+        claims = parsed
+        prefix = "source:\(parsed.source)"
+        secret = trimmed
+        isSourceToken = true
+    }
+
+    struct TokenClaims: Equatable {
+        let org: String
+        let project: String
+        let source: String
+    }
+
+    private(set) var claims: TokenClaims? = nil
+
+    /// The `Authorization` value for whichever credential this is.
+    var authorizationHeader: String {
+        isSourceToken ? "Source " + secret : basicAuthHeader
+    }
+
+    /// Mobile source type (contracts.md C-7.2 PROPOSED): the server checks the caller's bundle id.
+    var appId: String? {
+        isSourceToken ? Bundle.main.bundleIdentifier : nil
     }
 
     /// `Authorization: Basic base64(prefix:secret)`.
