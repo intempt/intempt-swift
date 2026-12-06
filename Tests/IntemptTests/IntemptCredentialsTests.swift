@@ -4,65 +4,63 @@ import XCTest
 
 final class IntemptCredentialsTests: XCTestCase {
 
-    func testValidKeySplitsIntoPrefixAndSecret() throws {
-        // Not "pk_live_...": that prefix is what a live Stripe-style credential
-        // uses, and the secret scanner matches it on sight. The assertion here
-        // is about splitting on the first dot, which any pair exercises.
-        let c = try IntemptCredentials(apiKey: "examplePrefix123.exampleSecretValue")
-        XCTAssertEqual(c.prefix, "examplePrefix123")
-        XCTAssertEqual(c.secret, "exampleSecretValue")
+    static let token = "0123456789abcdefghjkmnpq"
+
+    func testAShortTokenIsAcceptedAndSentAsSource() throws {
+        let credentials = try IntemptCredentials(token: Self.token)
+        XCTAssertEqual(credentials.authorizationHeader, "Source " + Self.token)
     }
 
-    /// Must match what auth issues and what intemptjs sends.
-    func testBasicAuthHeaderFormat() throws {
-        let c = try IntemptCredentials(apiKey: "myprefix.mysecret")
-        let expected = "Basic " + Data("myprefix:mysecret".utf8).base64EncodedString()
-        XCTAssertEqual(c.basicAuthHeader, expected)
-        XCTAssertEqual(c.basicAuthHeader, "Basic bXlwcmVmaXg6bXlzZWNyZXQ=")
+    func testSurroundingWhitespaceIsTrimmed() throws {
+        let credentials = try IntemptCredentials(token: "  \(Self.token)\n")
+        XCTAssertEqual(credentials.authorizationHeader, "Source " + Self.token)
     }
 
-    /// Direct regression for F-02: the old SDK raised NSRangeException here
-    /// and crashed the host app.
-    func testKeyWithoutDotThrowsInsteadOfCrashing() {
-        XCTAssertThrowsError(try IntemptCredentials(apiKey: "nodotshere")) { error in
-            XCTAssertEqual(error as? IntemptError, .malformedAPIKey(length: 10))
+    func testAnythingButTwentyFourLowercaseCrockfordCharsIsRejected() {
+        let bad = [
+            "", "short", String(Self.token.dropLast()), Self.token + "a",
+            Self.token.uppercased(),
+            "0123456789abcdefghjkmnpi",  // i is not Crockford
+            "0123456789abcdefghjkmnpl", "0123456789abcdefghjkmnpo", "0123456789abcdefghjkmnpu",
+            "pfx.secret", "aaa.bbb.ccc",
+            "0123456789abcdefghjkmn-q",
+        ]
+        for value in bad {
+            XCTAssertThrowsError(try IntemptCredentials(token: value), value) { error in
+                guard case IntemptError.malformedSourceToken = error else {
+                    return XCTFail("wrong error for \(value): \(error)")
+                }
+            }
         }
     }
 
-    func testEmptyPrefixOrSecretThrows() {
-        XCTAssertThrowsError(try IntemptCredentials(apiKey: ".secretonly"))
-        XCTAssertThrowsError(try IntemptCredentials(apiKey: "prefixonly."))
-        XCTAssertThrowsError(try IntemptCredentials(apiKey: ""))
-        XCTAssertThrowsError(try IntemptCredentials(apiKey: "."))
-    }
-
-    /// A secret containing dots must survive intact.
-    func testSplitsOnFirstDotOnly() throws {
-        let c = try IntemptCredentials(apiKey: "prefix.secret.with.dots")
-        XCTAssertEqual(c.prefix, "prefix")
-        XCTAssertEqual(c.secret, "secret.with.dots")
-    }
-
-    /// The error must not carry key material into logs or crash reports.
-    func testErrorLeaksNoKeyMaterial() {
-        let key = "supersecretprefix.supersecretvalue"
-        do {
-            _ = try IntemptCredentials(apiKey: "nodots")
-            XCTFail("expected throw")
-        } catch {
-            let rendered = "\(error)"
-            XCTAssertFalse(rendered.contains(key))
-            XCTAssertFalse(rendered.contains("supersecret"))
+    func testTheErrorNeverCarriesTheTokenText() {
+        let leaky = "0123456789abcdefghjkmnpiX"
+        XCTAssertThrowsError(try IntemptCredentials(token: leaky)) { error in
+            XCTAssertFalse("\(error)".contains(leaky))
         }
     }
 
-    /// Printing or dumping the struct must never reveal the secret.
-    func testDescriptionRedactsSecret() throws {
-        let c = try IntemptCredentials(apiKey: "pfx.TOPSECRET")
-        XCTAssertFalse("\(c)".contains("TOPSECRET"))
-        XCTAssertTrue("\(c)".contains("<redacted>"))
-        var dumped = String()
-        dump(c, to: &dumped)
-        XCTAssertFalse(dumped.contains("TOPSECRET"), "dump() must not expose the secret")
+    func testDescriptionDumpAndMirrorNeverPrintTheToken() throws {
+        let credentials = try IntemptCredentials(token: Self.token)
+        var dumped = ""
+        dump(credentials, to: &dumped)
+        for text in ["\(credentials)", String(reflecting: credentials), dumped] {
+            XCTAssertFalse(text.contains(Self.token), text)
+        }
+    }
+
+    func testTheFingerprintIsStableShortAndNotTheToken() throws {
+        let a = try IntemptCredentials(token: Self.token)
+        let b = try IntemptCredentials(token: "zzzzzzzzzzzzzzzzzzzzzzzz")
+        XCTAssertEqual(a.fingerprint, try IntemptCredentials(token: Self.token).fingerprint)
+        XCTAssertNotEqual(a.fingerprint, b.fingerprint)
+        XCTAssertEqual(a.fingerprint.count, 8)
+        XCTAssertFalse(Self.token.contains(a.fingerprint))
+    }
+
+    func testTheAppIdIsTheBundleIdentifier() throws {
+        XCTAssertEqual(
+            try IntemptCredentials(token: Self.token).appId, Bundle.main.bundleIdentifier)
     }
 }

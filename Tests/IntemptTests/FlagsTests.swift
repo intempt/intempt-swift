@@ -49,25 +49,21 @@ final class FlagsTests: XCTestCase {
     }
 }
 
-/// A scripted flag transport, stream and clock. Every reply is delivered synchronously unless
-/// `hold` is set, so a read's result is available when `detail` returns.
+/// A scripted `/v1/choose` transport, exposure sink and clock. Every reply is delivered
+/// synchronously unless `hold` is set, so a read's result is available when `detail` returns.
 final class FakeFlagRemote {
 
     struct Call {
-        let route: FlagRoute
         let body: [String: Any]
     }
 
     private let lock = NSLock()
     private var _calls: [Call] = []
-    var replies: [FlagRoute: [FlagReply]] = [:]
+    private var _exposed: [(who: ExposureQueue.Who, item: ExposureQueue.Item)] = []
+    var replies: [FlagReply] = []
     var fallback: FlagReply = .failed(.server, status: 500)
     var hold = false
     private var held: [() -> Void] = []
-
-    private(set) var streams: [StreamHandlers] = []
-    private(set) var streamCloses = 0
-    private(set) var scheduled: [(delay: TimeInterval, work: () -> Void)] = []
     var now = Date(timeIntervalSince1970: 1_000_000)
 
     var calls: [Call] {
@@ -76,18 +72,43 @@ final class FakeFlagRemote {
         return _calls
     }
 
-    func calls(to route: FlagRoute) -> [Call] { calls.filter { $0.route == route } }
-
-    func reply(_ route: FlagRoute, _ replies: FlagReply...) {
-        self.replies[route, default: []].append(contentsOf: replies)
+    var exposed: [(who: ExposureQueue.Who, item: ExposureQueue.Item)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _exposed
     }
 
-    static func ok(_ json: String) -> FlagReply { .answered(Data(json.utf8)) }
+    func reply(_ replies: FlagReply...) {
+        self.replies.append(contentsOf: replies)
+    }
 
-    func post(_ route: FlagRoute, _ body: [String: Any], _ done: @escaping (FlagReply) -> Void) {
+    /// A `/v1/choose` answer. A single entry (`{"key":"k",...}`) or `{"flags":[{"key":..},..]}` is
+    /// rewritten to the answer's `flags` map keyed by flag; anything else is delivered as written,
+    /// so the malformed-body tests stay malformed.
+    static func ok(_ json: String) -> FlagReply {
+        let raw = FlagReply.answered(Data(json.utf8))
+        guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        else { return raw }
+        var entries: [[String: Any]]
+        if let list = object["flags"] as? [[String: Any]] {
+            entries = list
+        } else if object["key"] is String {
+            entries = [object]
+        } else {
+            return raw
+        }
+        var map: [String: Any] = [:]
+        for var entry in entries {
+            guard let key = entry.removeValue(forKey: "key") as? String else { continue }
+            map[key] = entry
+        }
+        return .answered(try! JSONSerialization.data(withJSONObject: ["flags": map]))
+    }
+
+    func post(_ body: [String: Any], _ done: @escaping (FlagReply) -> Void) {
         lock.lock()
-        _calls.append(Call(route: route, body: body))
-        let reply = (replies[route]?.isEmpty == false) ? replies[route]!.removeFirst() : fallback
+        _calls.append(Call(body: body))
+        let reply = replies.isEmpty ? fallback : replies.removeFirst()
         let fire = { done(reply) }
         if hold { held.append(fire) }
         lock.unlock()
@@ -103,29 +124,18 @@ final class FakeFlagRemote {
         pending.forEach { $0() }
     }
 
-    func deps(sourceId: String = "s", cacheMax: Int = Flags.cacheMax) -> Flags.Deps {
+    func deps(cacheMax: Int = Flags.cacheMax) -> Flags.Deps {
         Flags.Deps(
-            sourceId: sourceId,
             device: "mobile",
             keyPrefix: "examplePrefix123",
-            post: { [unowned self] route, body, done in self.post(route, body, done) },
-            openStream: { [unowned self] handlers in
-                self.streams.append(handlers)
-                return StreamHandle { [unowned self] in self.streamCloses += 1 }
+            post: { [unowned self] body, done in self.post(body, done) },
+            expose: { [unowned self] who, item in
+                self.lock.lock()
+                self._exposed.append((who, item))
+                self.lock.unlock()
             },
-            schedule: { [unowned self] delay, work in self.scheduled.append((delay, work)) },
             now: { [unowned self] in self.now },
             cacheMax: cacheMax)
-    }
-
-    /// Opens the most recent stream connection.
-    func connect() { streams.last?.onOpen() }
-    func dropStream() { streams.last?.onClose() }
-    func changed(_ keys: [String]) {
-        let json = String(
-            decoding: try! JSONSerialization.data(withJSONObject: ["reason": "change", "keys": keys]),
-            as: UTF8.self)
-        streams.last?.onMessage("flags_changed", json)
     }
 }
 
@@ -185,8 +195,8 @@ class FlagEvaluatorTestCase: XCTestCase {
         super.tearDown()
     }
 
-    func makeFlags(sourceId: String = "s", cacheMax: Int = Flags.cacheMax) -> Flags {
-        let flags = Flags(deps: remote.deps(sourceId: sourceId, cacheMax: cacheMax))
+    func makeFlags(cacheMax: Int = Flags.cacheMax) -> Flags {
+        let flags = Flags(deps: remote.deps(cacheMax: cacheMax))
         let hooks = self.hooks!
         flags.onFlagError = { hooks.append($0) }
         return flags
@@ -221,26 +231,25 @@ class FlagEvaluatorTestCase: XCTestCase {
     }
 }
 
-// MARK: - Single read (/flags/evaluate)
+// MARK: - Single read (/v1/choose with one name)
 
 final class FlagEvaluateTests: FlagEvaluatorTestCase {
 
-    func testAReadIsOneEvaluateCallForThatKey() {
+    func testAReadIsOneChooseCallNamingThatKey() {
         let flags = makeFlags()
-        remote.reply(.evaluate, FakeFlagRemote.ok(#"{"key":"k","value":true}"#))
+        remote.reply(FakeFlagRemote.ok(#"{"key":"k","value":true}"#))
         _ = detail(flags, context: FlagContext(userId: "u-1", profileId: "p-1"))
 
-        XCTAssertEqual(remote.calls.map(\.route), [.evaluate])
+        XCTAssertEqual(remote.calls.count, 1)
         let body = remote.calls[0].body
-        XCTAssertEqual(body["key"] as? String, "k")
+        XCTAssertEqual(body["names"] as? [String], ["k"])
         XCTAssertEqual(body["sessionId"] as? String, "se-1")
         XCTAssertEqual(body["device"] as? String, "mobile")
         let identification = body["identification"] as? [String: Any]
         XCTAssertEqual(identification?["userId"] as? String, "u-1")
         XCTAssertEqual(identification?["profileId"] as? String, "p-1")
-        XCTAssertEqual(identification?["sourceId"] as? String, "s")
-        XCTAssertNil(body["names"], "choose-api's field: the flag route takes one key")
-        XCTAssertNil(body["exposure"], "/flags/evaluate always records; it has no exposure field")
+        XCTAssertNil(identification?["sourceId"], "the source is the token, not a body field")
+        XCTAssertEqual(body["exposure"] as? Bool, false, "exposure goes to /v1/expose on read")
     }
 
     func testABlankSessionIdIsOmittedRatherThanSentEmpty() {
@@ -261,9 +270,7 @@ final class FlagEvaluateTests: FlagEvaluatorTestCase {
 
     func testAServedValueCarriesTheAnswerFields() {
         let flags = makeFlags()
-        remote.reply(
-            .evaluate,
-            FakeFlagRemote.ok(
+        remote.reply(FakeFlagRemote.ok(
                 #"{"key":"k","value":"B","variationId":42,"valueType":"string","reason":"targeted","rule":2,"variant":"blue"}"#
             ))
         let result = detail(flags)
@@ -277,9 +284,7 @@ final class FlagEvaluateTests: FlagEvaluatorTestCase {
 
     func testAKilledFlagReturnsTheDefaultWithTheServersReason() {
         let flags = makeFlags()
-        remote.reply(
-            .evaluate,
-            FakeFlagRemote.ok(#"{"key":"k","value":null,"valueType":"string","reason":"killed"}"#))
+        remote.reply(FakeFlagRemote.ok(#"{"key":"k","value":null,"valueType":"string","reason":"killed"}"#))
         let result = detail(flags)
         XCTAssertEqual(result?.value, .string("fallback"))
         XCTAssertEqual(result?.reason, .killed)
@@ -289,7 +294,7 @@ final class FlagEvaluateTests: FlagEvaluatorTestCase {
     func testEveryServerReasonPassesThrough() {
         for reason in ["targeted", "not_targeted", "not_in_rollout", "off", "killed", "not_client_side"] {
             let flags = makeFlags()
-            remote.reply(.evaluate, FakeFlagRemote.ok(#"{"key":"k","reason":"\#(reason)"}"#))
+            remote.reply(FakeFlagRemote.ok(#"{"key":"k","reason":"\#(reason)"}"#))
             XCTAssertEqual(detail(flags)?.reason.rawValue, reason)
         }
     }
@@ -303,16 +308,14 @@ final class FlagEvaluateTests: FlagEvaluatorTestCase {
             #"{"key":"k","value":true,"reason":7}"#,
         ] {
             let flags = makeFlags()
-            remote.reply(.evaluate, FakeFlagRemote.ok(body))
+            remote.reply(FakeFlagRemote.ok(body))
             XCTAssertEqual(detail(flags, default: .bool(false))?.reason, .unanswered, body)
         }
     }
 
     func testAFieldOfTheWrongTypeIsDroppedNotTrusted() {
         let flags = makeFlags()
-        remote.reply(
-            .evaluate,
-            FakeFlagRemote.ok(#"{"key":"k","value":1,"variationId":"42","rule":1.5,"variant":3}"#))
+        remote.reply(FakeFlagRemote.ok(#"{"key":"k","value":1,"variationId":"42","rule":1.5,"variant":3}"#))
         let result = detail(flags, default: .number(0))
         XCTAssertEqual(result?.value, .number(1))
         XCTAssertNil(result?.variationId)
@@ -320,20 +323,20 @@ final class FlagEvaluateTests: FlagEvaluatorTestCase {
         XCTAssertNil(result?.variant)
     }
 
-    func testA404IsFlagNotFoundWithTheDefault() {
+    func testA404OnChooseIsAGeneralErrorNotAMissingFlag() {
         let flags = makeFlags()
-        remote.reply(.evaluate, .failed(.badRequest, status: 404))
+        remote.reply(.failed(.badRequest, status: 404))
         let result = detail(flags)
         XCTAssertEqual(result?.value, .string("fallback"))
         XCTAssertEqual(result?.reason, .error)
-        XCTAssertEqual(result?.errorCode, .flagNotFound)
+        XCTAssertEqual(result?.errorCode, .general)
         XCTAssertEqual(result?.error, FlagError(key: "k", kind: .badRequest, status: 404))
         XCTAssertEqual(hooks.errors, [FlagError(key: "k", kind: .badRequest, status: 404)])
     }
 
     func testA500IsGeneralWithTheDefault() {
         let flags = makeFlags()
-        remote.reply(.evaluate, .failed(.server, status: 500))
+        remote.reply(.failed(.server, status: 500))
         let result = detail(flags)
         XCTAssertEqual(result?.value, .string("fallback"))
         XCTAssertEqual(result?.errorCode, .general)
@@ -342,14 +345,14 @@ final class FlagEvaluateTests: FlagEvaluatorTestCase {
 
     func testAnUnreachableServiceIsANetworkError() {
         let flags = makeFlags()
-        remote.reply(.evaluate, .failed(.network, status: nil))
+        remote.reply(.failed(.network, status: nil))
         XCTAssertEqual(detail(flags)?.error, FlagError(key: "k", kind: .network, status: nil))
     }
 
     func testABodyThatIsNotAFlagValueIsAParseError() {
         for body in ["not json at all", "[1,2]", "\"k\"", ""] {
             let flags = makeFlags()
-            remote.reply(.evaluate, FakeFlagRemote.ok(body))
+            remote.reply(FakeFlagRemote.ok(body))
             let result = detail(flags)
             XCTAssertEqual(result?.value, .string("fallback"), body)
             XCTAssertEqual(result?.error, FlagError(key: "k", kind: .parse, status: nil), body)
@@ -372,15 +375,11 @@ final class FlagEvaluateTests: FlagEvaluatorTestCase {
     }
 
     func testAContextNamingNoVisitorIsTargetingKeyMissing() {
-        let cases: [(FlagContext, String)] = [
-            (FlagContext(), "s"),
-            (FlagContext(userId: " "), "s"),
-            (FlagContext(profileId: "p-1"), ""),
-        ]
-        for (context, sourceId) in cases {
-            let flags = makeFlags(sourceId: sourceId)
+        let cases: [FlagContext] = [FlagContext(), FlagContext(userId: " ")]
+        for context in cases {
+            let flags = makeFlags()
             let result = detail(flags, context: context)
-            XCTAssertEqual(result?.errorCode, .targetingKeyMissing, "\(context) / \(sourceId)")
+            XCTAssertEqual(result?.errorCode, .targetingKeyMissing, "\(context)")
             XCTAssertEqual(result?.value, .string("fallback"))
         }
         XCTAssertTrue(remote.calls.isEmpty)
@@ -388,7 +387,7 @@ final class FlagEvaluateTests: FlagEvaluatorTestCase {
 
     func testARejectedKeyLogsAnErrorOnceNamingThePrefixNeverTheSecret() {
         let flags = makeFlags()
-        remote.reply(.evaluate, .failed(.auth, status: 401), .failed(.auth, status: 403))
+        remote.reply(.failed(.auth, status: 401), .failed(.auth, status: 403))
         XCTAssertEqual(detail(flags)?.error, FlagError(key: "k", kind: .auth, status: 401))
         XCTAssertEqual(detail(flags)?.error, FlagError(key: "k", kind: .auth, status: 403))
         XCTAssertEqual(hooks.errors.map(\.kind), [.auth, .auth])
@@ -403,7 +402,7 @@ final class FlagTypeTests: FlagEvaluatorTestCase {
 
     private func read(_ body: String, default defaultValue: JSONValue) -> FlagDetail? {
         let flags = makeFlags()
-        remote.reply(.evaluate, FakeFlagRemote.ok(body))
+        remote.reply(FakeFlagRemote.ok(body))
         return detail(flags, default: defaultValue)
     }
 
@@ -469,7 +468,7 @@ final class FlagDeallocationTests: FlagEvaluatorTestCase {
             defaultValue: .string("fallback"), disableExposure: disableExposure, completion: done)
     }
 
-    func testAnEvaluateReadStillCompletesWithAGeneralErrorWhenFlagsIsGone() {
+    func testAReadStillCompletesWithAGeneralErrorWhenFlagsIsGone() {
         let result = released { read($0, disableExposure: false, $1) }
         XCTAssertEqual(result?.reason, .error)
         XCTAssertEqual(result?.errorCode, .general)
@@ -494,25 +493,25 @@ final class FlagDeallocationTests: FlagEvaluatorTestCase {
     }
 }
 
-// MARK: - disableExposure (/flags/all with one key)
+// MARK: - disableExposure
 
 final class FlagUnexposedReadTests: FlagEvaluatorTestCase {
 
-    func testDisableExposureReadsThroughAllWithThatOneKey() {
+    func testDisableExposureReadsTheValueAndQueuesNoExposure() {
         let flags = makeFlags()
-        remote.reply(.all, FakeFlagRemote.ok(#"{"flags":[{"key":"k","value":"B","variationId":3}]}"#))
+        remote.reply(FakeFlagRemote.ok(#"{"flags":[{"key":"k","value":"B","variationId":3}]}"#))
         let result = detail(flags, disableExposure: true)
 
-        XCTAssertEqual(remote.calls.map(\.route), [.all], "/flags/evaluate would record the exposure")
-        XCTAssertEqual(remote.calls[0].body["keys"] as? [String], ["k"])
-        XCTAssertNil(remote.calls[0].body["sessionId"], "/flags/all records nothing")
+        XCTAssertEqual(remote.calls.count, 1)
+        XCTAssertEqual(remote.calls[0].body["names"] as? [String], ["k"])
         XCTAssertEqual(result?.value, .string("B"))
         XCTAssertEqual(result?.variationId, 3)
+        XCTAssertTrue(remote.exposed.isEmpty)
     }
 
-    func testAKeyAllLeavesOutIsFlagNotFound() {
+    func testAKeyTheAnswerLeavesOutIsFlagNotFound() {
         let flags = makeFlags()
-        remote.reply(.all, FakeFlagRemote.ok(#"{"flags":[{"key":"other","value":true}]}"#))
+        remote.reply(FakeFlagRemote.ok(#"{"flags":[{"key":"other","value":true}]}"#))
         let result = detail(flags, disableExposure: true)
         XCTAssertEqual(result?.errorCode, .flagNotFound)
         XCTAssertEqual(result?.value, .string("fallback"))
@@ -521,176 +520,82 @@ final class FlagUnexposedReadTests: FlagEvaluatorTestCase {
 
     func testAFailedUnexposedReadNamesItsKey() {
         let flags = makeFlags()
-        remote.reply(.all, .failed(.server, status: 503))
+        remote.reply(.failed(.server, status: 503))
         XCTAssertEqual(
             detail(flags, disableExposure: true)?.error, FlagError(key: "k", kind: .server, status: 503))
     }
 }
 
-// MARK: - Cache and stream (F15)
+// MARK: - Exposure on read
+
+final class FlagExposureTests: FlagEvaluatorTestCase {
+
+    private let served = FakeFlagRemote.ok(#"{"key":"k","value":"B","variationId":1,"reason":"targeted"}"#)
+
+    func testAServedReadQueuesOneExposureForTheVisitorAndSession() {
+        let flags = makeFlags()
+        remote.reply(served)
+        _ = detail(flags, context: FlagContext(userId: "u-1", profileId: "p-1"))
+        XCTAssertEqual(remote.exposed.count, 1)
+        XCTAssertEqual(remote.exposed[0].item, .flag(key: "k", variationId: 1))
+        XCTAssertEqual(remote.exposed[0].who.userId, "u-1")
+        XCTAssertEqual(remote.exposed[0].who.profileId, "p-1")
+        XCTAssertEqual(remote.exposed[0].who.sessionId, "se-1")
+    }
+
+    func testAnAnswerWithoutAVariationIsNeverExposed() {
+        let flags = makeFlags()
+        remote.reply(FakeFlagRemote.ok(#"{"key":"k","value":"B"}"#))
+        _ = detail(flags)
+        XCTAssertTrue(remote.exposed.isEmpty)
+    }
+
+    func testAnOffAnswerIsNeverExposed() {
+        let flags = makeFlags()
+        remote.reply(FakeFlagRemote.ok(#"{"key":"k","value":null,"variationId":1,"reason":"off"}"#))
+        _ = detail(flags)
+        XCTAssertTrue(remote.exposed.isEmpty)
+    }
+
+    func testAMistypedReadIsNotExposedBecauseTheCallerNeverShowedTheVariation() {
+        let flags = makeFlags()
+        remote.reply(FakeFlagRemote.ok(#"{"key":"k","value":"true","variationId":1}"#))
+        XCTAssertEqual(detail(flags, default: .bool(false))?.errorCode, .typeMismatch)
+        XCTAssertTrue(remote.exposed.isEmpty)
+    }
+
+    func testACachedFallbackQueuesNoSecondExposure() {
+        let flags = makeFlags()
+        remote.reply(served, .failed(.server, status: 500))
+        _ = detail(flags)
+        let before = remote.exposed.count
+        XCTAssertEqual(detail(flags)?.reason, .cached)
+        XCTAssertEqual(remote.exposed.count, before, "a cached fallback is not a fresh read")
+    }
+}
+
+// MARK: - Last-known answers (F15)
 
 final class FlagCacheTests: FlagEvaluatorTestCase {
 
     private let served = FakeFlagRemote.ok(#"{"key":"k","value":"B","variationId":1,"reason":"targeted"}"#)
 
-    func testTheFirstReadOpensOneStream() {
+    func testEveryReadAsksTheServer() {
         let flags = makeFlags()
+        remote.reply(served, served)
         _ = detail(flags)
         _ = detail(flags)
-        XCTAssertEqual(remote.streams.count, 1)
-    }
-
-    func testWithoutAConnectedStreamEveryReadAsksTheServer() {
-        let flags = makeFlags()
-        remote.reply(.evaluate, served, served)
-        _ = detail(flags)
-        _ = detail(flags)
-        XCTAssertEqual(remote.calls(to: .evaluate).count, 2)
-    }
-
-    func testWhileConnectedAFreshAnswerIsServedFromMemoryFor60s() {
-        let flags = makeFlags()
-        _ = detail(flags, "warmup")
-        remote.connect()
-        remote.reply(.evaluate, served, served)
-
-        XCTAssertEqual(detail(flags)?.value, .string("B"))
-        remote.now += 60
-        XCTAssertEqual(detail(flags)?.value, .string("B"))
-        XCTAssertEqual(remote.calls(to: .evaluate).count, 2, "warmup + the first read only")
-
-        remote.now += 1
-        _ = detail(flags)
-        XCTAssertEqual(remote.calls(to: .evaluate).count, 3, "older than 60 s asks again")
-    }
-
-    func testAnExposedReadAfterAnUnexposedPrefetchStillSendsItsExposure() {
-        let flags = makeFlags()
-        _ = detail(flags, "warmup")
-        remote.connect()
-        remote.reply(.all, FakeFlagRemote.ok(#"{"flags":[{"key":"k","value":"B","variationId":1}]}"#))
-        remote.reply(.evaluate, served)
-
-        XCTAssertEqual(detail(flags, disableExposure: true)?.value, .string("B"))
-        XCTAssertEqual(detail(flags)?.value, .string("B"))
-
-        XCTAssertEqual(remote.calls(to: .evaluate).filter { $0.body["key"] as? String == "k" }.count, 1)
-        XCTAssertEqual(remote.calls(to: .all).count, 1)
-    }
-
-    func testAnUnexposedReadIsServedFromAnExposedAnswerWithoutARequest() {
-        let flags = makeFlags()
-        _ = detail(flags, "warmup")
-        remote.connect()
-        remote.reply(.evaluate, served)
-        _ = detail(flags)
-
-        XCTAssertEqual(detail(flags, disableExposure: true)?.value, .string("B"))
-        XCTAssertTrue(remote.calls(to: .all).isEmpty)
-    }
-
-    func testAnExposedReadAfterTheExposureWasSentIsNotExposedAgain() {
-        let flags = makeFlags()
-        _ = detail(flags, "warmup")
-        remote.connect()
-        remote.reply(.all, FakeFlagRemote.ok(#"{"flags":[{"key":"k","value":"B","variationId":1}]}"#))
-        remote.reply(.evaluate, served)
-        _ = detail(flags, disableExposure: true)
-        _ = detail(flags)
-        _ = detail(flags)
-
-        XCTAssertEqual(remote.calls(to: .evaluate).filter { $0.body["key"] as? String == "k" }.count, 1)
+        XCTAssertEqual(remote.calls.count, 2, "there is no downloaded store to answer from")
     }
 
     func testTheCacheIsPerPerson() {
         let flags = makeFlags()
-        _ = detail(flags, "warmup")
-        remote.connect()
-        remote.reply(.evaluate, served, served)
+        remote.reply(served, .failed(.server, status: 500), .failed(.server, status: 500))
         _ = detail(flags, context: FlagContext(profileId: "p-1"))
-        _ = detail(flags, context: FlagContext(profileId: "p-2"))
-        XCTAssertEqual(remote.calls(to: .evaluate).count, 3)
-    }
-
-    func testAChangedKeyIsDroppedAtOnce() {
-        let flags = makeFlags()
-        _ = detail(flags, "warmup")
-        remote.connect()
-        remote.reply(.evaluate, served)
-        _ = detail(flags)
-
-        remote.changed(["other"])
-        _ = detail(flags)
-        XCTAssertEqual(remote.calls(to: .evaluate).count, 2, "another key's change keeps this entry")
-
-        remote.changed(["k"])
-        remote.reply(.evaluate, FakeFlagRemote.ok(#"{"key":"k","value":null,"reason":"killed"}"#))
-        XCTAssertEqual(detail(flags)?.reason, .killed)
-        XCTAssertEqual(remote.calls(to: .evaluate).count, 3)
-    }
-
-    func testAnUnreadableChangeEventDropsEverything() {
-        let flags = makeFlags()
-        _ = detail(flags, "warmup")
-        remote.connect()
-        remote.reply(.evaluate, served)
-        _ = detail(flags)
-        remote.streams.last?.onMessage("flags_changed", "{not json")
-        _ = detail(flags)
-        XCTAssertEqual(remote.calls(to: .evaluate).count, 3)
-    }
-
-    func testAnAnswerFromBeforeTheCurrentConnectionIsNotFresh() {
-        let flags = makeFlags()
-        _ = detail(flags, "warmup")
-        remote.connect()
-        remote.reply(.evaluate, served)
-        _ = detail(flags)
-
-        remote.dropStream()
-        remote.scheduled.last?.work()
-        remote.now += 1
-        remote.connect()
-        _ = detail(flags)
-        XCTAssertEqual(remote.calls(to: .evaluate).count, 3, "a change may have been missed while down")
-    }
-
-    func testOnceTheStreamDropsEveryReadAsksAgain() {
-        let flags = makeFlags()
-        _ = detail(flags, "warmup")
-        remote.connect()
-        remote.reply(.evaluate, served)
-        _ = detail(flags)
-        remote.dropStream()
-        _ = detail(flags)
-        XCTAssertEqual(remote.calls(to: .evaluate).count, 3, "nothing would tell it of a change")
-    }
-
-    func testAReadStartedWhileDisconnectedIsNeverFresh() {
-        let flags = makeFlags()
-        remote.reply(.evaluate, served)
-        _ = detail(flags)
-        remote.connect()
-        _ = detail(flags)
-        XCTAssertEqual(remote.calls(to: .evaluate).count, 2)
-    }
-
-    func testAChangeLandingMidRequestKeepsThatAnswerFromBeingTrusted() {
-        let flags = makeFlags()
-        _ = detail(flags, "warmup")
-        remote.connect()
-        remote.hold = true
-        remote.reply(.evaluate, served)
-        var first: FlagDetail?
-        flags.detail(key: "k", context: FlagContext(userId: "u-1"), sessionId: nil, defaultValue: .null) {
-            first = $0
-        }
-        remote.changed(["k"])
-        remote.release()
-        XCTAssertEqual(first?.value, .string("B"), "the answer itself is still returned")
-
-        _ = detail(flags)
-        XCTAssertEqual(remote.calls(to: .evaluate).count, 3)
+        XCTAssertEqual(detail(flags, context: FlagContext(profileId: "p-1"))?.reason, .cached)
+        XCTAssertEqual(
+            detail(flags, context: FlagContext(profileId: "p-2"))?.value, .string("fallback"),
+            "another person's last answer is never served")
     }
 
     func testARecoverableFailureServesTheLastKnownValueAsCached() {
@@ -699,7 +604,7 @@ final class FlagCacheTests: FlagEvaluatorTestCase {
             FakeFlagRemote.ok("garbage"),
         ] {
             let flags = makeFlags()
-            remote.reply(.evaluate, served, failure)
+            remote.reply(served, failure)
             _ = detail(flags)
             let result = detail(flags)
             XCTAssertEqual(result?.value, .string("B"), "\(failure)")
@@ -710,23 +615,23 @@ final class FlagCacheTests: FlagEvaluatorTestCase {
 
     func testAnAuthFailureIsNotServedFromTheCache() {
         let flags = makeFlags()
-        remote.reply(.evaluate, served, .failed(.auth, status: 401))
+        remote.reply(served, .failed(.auth, status: 401))
         _ = detail(flags)
         XCTAssertEqual(detail(flags)?.value, .string("fallback"))
     }
 
     func testADeletedFlagNeverComesBackFromTheCache() {
         let flags = makeFlags()
-        remote.reply(.evaluate, served, .failed(.badRequest, status: 404), .failed(.server, status: 500))
+        remote.reply(served, FakeFlagRemote.ok(#"{"flags":[{"key":"other","value":1}]}"#), .failed(.server, status: 500))
         _ = detail(flags)
         XCTAssertEqual(detail(flags)?.errorCode, .flagNotFound)
-        XCTAssertEqual(detail(flags)?.value, .string("fallback"), "the 404 forgot it")
+        XCTAssertEqual(detail(flags)?.value, .string("fallback"), "the answer without it forgot it")
     }
 
     func testAnOffAnswerIsForgotten() {
         let flags = makeFlags()
         remote.reply(
-            .evaluate, served, FakeFlagRemote.ok(#"{"key":"k","value":null,"reason":"off"}"#),
+            served, FakeFlagRemote.ok(#"{"key":"k","value":null,"reason":"off"}"#),
             .failed(.server, status: 500))
         _ = detail(flags)
         _ = detail(flags)
@@ -735,7 +640,7 @@ final class FlagCacheTests: FlagEvaluatorTestCase {
 
     func testTheLastKnownValueExpiresAfter24h() {
         let flags = makeFlags()
-        remote.reply(.evaluate, served, .failed(.server, status: 500))
+        remote.reply(served, .failed(.server, status: 500))
         _ = detail(flags)
         remote.now += Flags.cacheTTL + 1
         XCTAssertEqual(detail(flags)?.value, .string("fallback"))
@@ -744,7 +649,7 @@ final class FlagCacheTests: FlagEvaluatorTestCase {
     func testTheCacheDropsItsOldestEntryWhenFull() {
         let flags = makeFlags(cacheMax: 2)
         for key in ["a", "b", "c"] {
-            remote.reply(.evaluate, FakeFlagRemote.ok(#"{"key":"\#(key)","value":"\#(key)"}"#))
+            remote.reply(FakeFlagRemote.ok(#"{"key":"\#(key)","value":"\#(key)"}"#))
             _ = detail(flags, key)
             remote.now += 1
         }
@@ -752,29 +657,9 @@ final class FlagCacheTests: FlagEvaluatorTestCase {
         XCTAssertEqual(detail(flags, "a")?.value, .string("fallback"), "a was the oldest")
         XCTAssertEqual(detail(flags, "c")?.value, .string("c"))
     }
-
-    func testCloseEndsTheStreamForGood() {
-        let flags = makeFlags()
-        _ = detail(flags)
-        remote.connect()
-        flags.close()
-        XCTAssertEqual(remote.streamCloses, 1)
-        _ = detail(flags)
-        XCTAssertEqual(remote.streams.count, 1)
-    }
-
-    func testPausingTheStreamReconnectsOnTheNextRead() {
-        let flags = makeFlags()
-        _ = detail(flags)
-        remote.connect()
-        flags.pauseStream()
-        XCTAssertEqual(remote.streamCloses, 1)
-        _ = detail(flags)
-        XCTAssertEqual(remote.streams.count, 2)
-    }
 }
 
-// MARK: - Prefetch (/flags/all + /flags/expose)
+// MARK: - Prefetch (/v1/choose without names; exposure on read)
 
 final class FlagPrefetchTests: FlagEvaluatorTestCase {
 
@@ -782,65 +667,66 @@ final class FlagPrefetchTests: FlagEvaluatorTestCase {
         #"{"flags":[{"key":"a","value":true,"variationId":11},{"key":"b","value":"x","variationId":12},{"key":"off","value":null,"reason":"off"},{"key":"bare","value":1}]}"#
     )
 
-    func testAllFlagsIsOneAllCallThatNamesNoKeyAndRecordsNothing() {
+    func testAllFlagsIsOneChooseCallThatNamesNoKeyAndRecordsNothing() {
         let flags = makeFlags()
-        remote.reply(.all, twoServed)
+        remote.reply(twoServed)
         let values = all(flags)
 
-        XCTAssertEqual(remote.calls.map(\.route), [.all])
+        XCTAssertEqual(remote.calls.count, 1)
         let body = remote.calls[0].body
-        XCTAssertNil(body["keys"], "absent returns every served flag; [] would filter to none")
-        XCTAssertNil(body["sessionId"])
+        XCTAssertNil(body["names"], "absent returns every served flag; [] would filter to none")
+        XCTAssertEqual(body["exposure"] as? Bool, false)
         XCTAssertEqual((body["identification"] as? [String: Any])?["userId"] as? String, "u-1")
         XCTAssertEqual(Set(values?.keys ?? []), ["a", "b", "bare"], "nothing served is not a value")
         XCTAssertEqual(values?.count, 3)
-        XCTAssertTrue(remote.calls(to: .expose).isEmpty, "listing keys reads no value")
+        XCTAssertTrue(remote.exposed.isEmpty, "listing keys reads no value")
     }
 
     func testTheFirstReadOfAServedKeyExposesItOnce() {
         let flags = makeFlags()
-        remote.reply(.all, twoServed)
+        remote.reply(twoServed)
         let values = all(flags)
 
         XCTAssertEqual(values?["a"], .bool(true))
         XCTAssertEqual(values?["a"], .bool(true))
-        let exposes = remote.calls(to: .expose)
+        let exposes = remote.exposed
         XCTAssertEqual(exposes.count, 1)
-        let body = exposes[0].body
-        XCTAssertEqual(body["key"] as? String, "a")
-        XCTAssertEqual(body["variationId"] as? Int, 11)
-        XCTAssertEqual(body["sessionId"] as? String, "se-1")
-        XCTAssertEqual(body["device"] as? String, "mobile", "expose re-runs assignment with it")
-        XCTAssertEqual((body["identification"] as? [String: Any])?["userId"] as? String, "u-1")
+        XCTAssertEqual(exposes[0].item, .flag(key: "a", variationId: 11))
+        XCTAssertEqual(exposes[0].who.sessionId, "se-1")
+        XCTAssertEqual(exposes[0].who.userId, "u-1")
     }
 
     func testAKeyWithoutAVariationOrValueIsNeverExposed() {
         let flags = makeFlags()
-        remote.reply(.all, twoServed)
+        remote.reply(twoServed)
         let values = all(flags)
         XCTAssertEqual(values?["bare"], .number(1))
         XCTAssertNil(values?["off"])
         XCTAssertNil(values?["missing"])
-        XCTAssertTrue(remote.calls(to: .expose).isEmpty)
+        XCTAssertTrue(remote.exposed.isEmpty)
     }
 
     func testEachMapExposesItsOwnFirstRead() {
         let flags = makeFlags()
-        remote.reply(.all, twoServed, twoServed)
+        remote.reply(twoServed, twoServed)
         _ = all(flags)?["a"]
         _ = all(flags)?["a"]
-        XCTAssertEqual(remote.calls(to: .expose).count, 2)
+        XCTAssertEqual(remote.exposed.count, 2)
     }
 
     func testDictionaryExposesEveryServedKey() {
         let flags = makeFlags()
-        remote.reply(.all, twoServed)
+        remote.reply(twoServed)
         let values = all(flags)
         XCTAssertEqual(values?.dictionary.count, 3)
         XCTAssertEqual(
-            Set(remote.calls(to: .expose).compactMap { $0.body["key"] as? String }), ["a", "b"])
+            Set(
+                remote.exposed.compactMap { e -> String? in
+                    if case .flag(let key, _) = e.item { return key }
+                    return nil
+                }), ["a", "b"])
         _ = values?["b"]
-        XCTAssertEqual(remote.calls(to: .expose).count, 2)
+        XCTAssertEqual(remote.exposed.count, 2)
     }
 
     // A bridge (React Native) cannot hand JS a map that notices being read, so it copies the
@@ -848,7 +734,7 @@ final class FlagPrefetchTests: FlagEvaluatorTestCase {
 
     func testPeekAndSnapshotReadValuesWithoutExposing() {
         let flags = makeFlags()
-        remote.reply(.all, twoServed)
+        remote.reply(twoServed)
         let values = all(flags)
 
         XCTAssertEqual(values?.peek("a"), .bool(true))
@@ -856,85 +742,65 @@ final class FlagPrefetchTests: FlagEvaluatorTestCase {
         XCTAssertNil(values?.peek("off"))
         XCTAssertNil(values?.peek("missing"))
         XCTAssertEqual(values?.snapshot(), ["a": .bool(true), "b": .string("x"), "bare": .number(1)])
-        XCTAssertTrue(remote.calls(to: .expose).isEmpty)
+        XCTAssertTrue(remote.exposed.isEmpty)
     }
 
     func testAPeekLeavesTheFirstReadToExpose() {
         let flags = makeFlags()
-        remote.reply(.all, twoServed)
+        remote.reply(twoServed)
         let values = all(flags)
         _ = values?.peek("a")
         _ = values?.snapshot()
         _ = values?["a"]
-        XCTAssertEqual(remote.calls(to: .expose).map { $0.body["key"] as? String }, ["a"])
+        XCTAssertEqual(remote.exposed.map(\.item), [.flag(key: "a", variationId: 11)])
     }
 
     func testExposeSendsTheServedVariationOnceAndSharesTheReadsDedup() {
         let flags = makeFlags()
-        remote.reply(.all, twoServed)
+        remote.reply(twoServed)
         let values = all(flags)
 
         values?.expose("b")
         values?.expose("b")
-        XCTAssertEqual(remote.calls(to: .expose).count, 1, "expose alone records, with no read")
+        XCTAssertEqual(remote.exposed.count, 1, "expose alone records, with no read")
         _ = values?["b"]
         _ = values?.dictionary
-        let exposes = remote.calls(to: .expose)
-        XCTAssertEqual(exposes.map { $0.body["key"] as? String }, ["b", "a"])
-        XCTAssertEqual(exposes.first?.body["variationId"] as? Int, 12)
-        XCTAssertEqual(exposes.first?.body["sessionId"] as? String, "se-1")
+        let exposes = remote.exposed
+        XCTAssertEqual(
+            exposes.map(\.item), [.flag(key: "b", variationId: 12), .flag(key: "a", variationId: 11)])
+        XCTAssertEqual(exposes.first?.who.sessionId, "se-1")
     }
 
     func testExposeAfterAReadSendsNothingMore() {
         let flags = makeFlags()
-        remote.reply(.all, twoServed)
+        remote.reply(twoServed)
         let values = all(flags)
         _ = values?["a"]
         values?.expose("a")
-        XCTAssertEqual(remote.calls(to: .expose).count, 1)
+        XCTAssertEqual(remote.exposed.count, 1)
     }
 
     func testExposeOfAKeyNotServedWithAVariationSendsNothing() {
         let flags = makeFlags()
-        remote.reply(.all, twoServed)
+        remote.reply(twoServed)
         let values = all(flags)
         values?.expose("missing")
         values?.expose("off")
         values?.expose("bare")
         values?.expose("")
-        XCTAssertTrue(remote.calls(to: .expose).isEmpty)
-    }
-
-    func testAFailedExposeWarnsOncePerKindAndNeverReachesTheHook() {
-        let flags = makeFlags()
-        remote.reply(.all, twoServed)
-        remote.reply(.expose, .failed(.server, status: 500), .failed(.server, status: 500))
-        let values = all(flags)
-        _ = values?["a"]
-        _ = values?["b"]
-        XCTAssertEqual(warnings(containing: "exposure"), 1)
-        XCTAssertTrue(hooks.errors.isEmpty)
-    }
-
-    func testAfterCloseNoExposureIsSent() {
-        let flags = makeFlags()
-        remote.reply(.all, twoServed)
-        let values = all(flags)
-        flags.close()
-        _ = values?["a"]
-        XCTAssertTrue(remote.calls(to: .expose).isEmpty)
+        XCTAssertTrue(remote.exposed.isEmpty)
     }
 
     func testAFailureIsAnEmptyMapReportedWithNoKey() {
         let flags = makeFlags()
-        remote.reply(.all, .failed(.server, status: 500))
+        remote.reply(.failed(.server, status: 500))
         XCTAssertEqual(all(flags)?.isEmpty, true)
         XCTAssertEqual(hooks.errors, [FlagError(key: nil, kind: .server, status: 500)])
     }
 
-    func testAReplyWithoutAFlagsArrayIsAParseError() {
+    func testAReplyWithoutAFlagsMapIsAParseError() {
         let flags = makeFlags()
-        remote.reply(.all, FakeFlagRemote.ok(#"{"choices":[]}"#))
+        remote.reply(FakeFlagRemote.ok(#"{"choices":[]}"#))
         XCTAssertEqual(all(flags)?.isEmpty, true)
         XCTAssertEqual(hooks.errors, [FlagError(key: nil, kind: .parse, status: nil)])
     }

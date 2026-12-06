@@ -111,9 +111,6 @@ final class Flush {
         db: IntemptDB,
         network: Network,
         credentials: IntemptCredentials,
-        orgId: String,
-        projectId: String,
-        sourceId: String,
         useIPAddressForGeolocation: Bool = true,
         resendScheduler: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay, execute: work)
@@ -122,10 +119,8 @@ final class Flush {
         self.db = db
         self.network = network
         self.credentials = credentials
-        self.trackEndpoint = .track(
-            org: orgId, project: projectId, sourceId: sourceId,
-            useIPForGeolocation: useIPAddressForGeolocation)
-        self.consentEndpoint = .consents(org: orgId, project: projectId)
+        self.trackEndpoint = .track(useIPForGeolocation: useIPAddressForGeolocation)
+        self.consentEndpoint = .consents
         self.resendScheduler = resendScheduler
 
         // Modification 2: recover anything a previous process left claimed.

@@ -54,9 +54,6 @@ final class Personalization {
 
     private let network: Network
     private let credentials: IntemptCredentials
-    private let orgId: String
-    private let projectId: String
-    private let sourceId: String
 
     /// Omitting `fields` returns raw embedding vectors — see the header note.
     /// Declared publicly on `Intempt` so it can be a default argument on the
@@ -65,16 +62,10 @@ final class Personalization {
 
     init(
         network: Network,
-        credentials: IntemptCredentials,
-        orgId: String,
-        projectId: String,
-        sourceId: String
+        credentials: IntemptCredentials
     ) {
         self.network = network
         self.credentials = credentials
-        self.orgId = orgId
-        self.projectId = projectId
-        self.sourceId = sourceId
     }
 
     func products(
@@ -93,14 +84,13 @@ final class Personalization {
         var body: [String: Any] = [
             "id": profileId,
             "type": "profile",
-            "sourceId": sourceId,
             "limit": max(1, count),
             "fields": resolved,
         ]
         if let productId { body["productId"] = productId }
 
         send(
-            endpoint: .feed(org: orgId, project: projectId, feedId: feedId),
+            endpoint: .feed(feedId: feedId),
             body: body
         ) { result in
             completion(result.map(Self.parseProducts))

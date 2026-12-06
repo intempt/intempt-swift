@@ -27,8 +27,7 @@ final class FlushTests: IntemptTestCase {
         let flush = Flush(
             db: db,
             network: Network(session: session),
-            credentials: try! IntemptCredentials(apiKey: "pfx.secret"),
-            orgId: "acme", projectId: "web", sourceId: "42",
+            credentials: try! IntemptCredentials(token: "0123456789abcdefghjkmnpq"),
             resendScheduler: { delay, work in
                 recorded.append(delay: delay)
                 work()
@@ -125,7 +124,7 @@ final class FlushTests: IntemptTestCase {
         // request already arrives on. The device never reads or sends its own address.
         XCTAssertEqual(
             session.requests.first?.url?.absoluteString,
-            "https://api.intempt.com/v1/acme/projects/web/sources/42/track?ip=1")
+            "https://api.intempt.com/v1/track?ip=1")
     }
 
     // MARK: - Batching
@@ -414,8 +413,7 @@ extension FlushTests {
         let flush = Flush(
             db: db,
             network: Network(session: session),
-            credentials: try! IntemptCredentials(apiKey: "pfx.secret"),
-            orgId: "acme", projectId: "web", sourceId: "42",
+            credentials: try! IntemptCredentials(token: "0123456789abcdefghjkmnpq"),
             resendScheduler: { _, work in
                 permitted = false
                 work()
@@ -435,8 +433,7 @@ extension FlushTests {
         let flush = Flush(
             db: db,
             network: Network(session: session),
-            credentials: try! IntemptCredentials(apiKey: "pfx.secret"),
-            orgId: "acme", projectId: "web", sourceId: "42",
+            credentials: try! IntemptCredentials(token: "0123456789abcdefghjkmnpq"),
             resendScheduler: { _, work in work() })
         flush.isPermitted = { false }
 

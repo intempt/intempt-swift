@@ -36,12 +36,12 @@ final class IntemptInstanceTests: XCTestCase {
     /// The instance still wins, deliberately, but the mismatch is now recorded and readable.
     func testSecondInitializeKeepsTheFirstGeolocationChoiceAndIsInspectable() throws {
         let first = try IntemptInstance.initialize(
-            apiKey: "pre.secret", orgId: "o", projectId: "p", sourceId: "s",
+            token: "0123456789abcdefghjkmnpq",
             instanceName: "geo-cache", useIPAddressForGeolocation: true)
         XCTAssertTrue(first.useIPAddressForGeolocation)
 
         let second = try IntemptInstance.initialize(
-            apiKey: "pre.secret", orgId: "o", projectId: "p", sourceId: "s",
+            token: "0123456789abcdefghjkmnpq",
             instanceName: "geo-cache", useIPAddressForGeolocation: false)
 
         XCTAssertTrue(second === first, "initialize stays idempotent")
@@ -59,10 +59,10 @@ final class IntemptInstanceTests: XCTestCase {
     /// silently ignored. That is the opt-out failing open, which is the direction that matters.
     func testInitializeForwardsTheGeolocationChoiceToTheInstance() throws {
         let off = try IntemptInstance.initialize(
-            apiKey: "pre.secret", orgId: "o", projectId: "p", sourceId: "s",
+            token: "0123456789abcdefghjkmnpq",
             instanceName: "geo-off", useIPAddressForGeolocation: false)
         let on = try IntemptInstance.initialize(
-            apiKey: "pre.secret", orgId: "o", projectId: "p", sourceId: "s",
+            token: "0123456789abcdefghjkmnpq",
             instanceName: "geo-on", useIPAddressForGeolocation: true)
 
         XCTAssertFalse(
@@ -83,35 +83,26 @@ final class IntemptInstanceTests: XCTestCase {
         XCTAssertTrue(on.flusher.trackEndpoint.path.contains("ip=1"))
     }
 
-    func testInitializeRejectsMalformedAPIKey() {
-        XCTAssertThrowsError(
-            try IntemptInstance.initialize(
-                apiKey: "nodots", orgId: "a", projectId: "b", sourceId: "c",
-                instanceName: "bad-key")
-        ) { XCTAssertEqual($0 as? IntemptError, .malformedAPIKey(length: 6)) }
-    }
-
-    /// F-04: the old SDK logged an error and carried on, because NSAssert
-    /// compiles out in Release. It then POSTed to ".../(null)/projects/(null)".
-    func testInitializeThrowsOnBlankIdentifiers() {
-        for (org, project, source, field) in [
-            ("", "p", "s", "orgId"), ("o", "", "s", "projectId"), ("o", "p", "", "sourceId"),
-            ("  ", "p", "s", "orgId"),
-        ] {
+    func testInitializeRejectsAMalformedSourceToken() {
+        for bad in ["", "short", "0123456789ABCDEFGHJKMNPQ", "0123456789abcdefghjkmnpu", "0123456789abcdefghjkmnpq1"] {
             XCTAssertThrowsError(
                 try IntemptInstance.initialize(
-                    apiKey: "pfx.secret", orgId: org, projectId: project, sourceId: source,
-                    instanceName: "blank-\(field)-\(UUID().uuidString)")
-            ) { XCTAssertEqual($0 as? IntemptError, .missingConfiguration(field: field)) }
+                    token: bad, instanceName: "bad-\(UUID().uuidString)"),
+                "token \"\(bad)\" must be rejected"
+            ) {
+                guard case .malformedSourceToken = $0 as? IntemptError else {
+                    return XCTFail("expected malformedSourceToken, got \($0)")
+                }
+            }
         }
     }
 
     func testInitializeIsIdempotentPerName() throws {
         let a = try IntemptInstance.initialize(
-            apiKey: "pfx.secret", orgId: "o", projectId: "p", sourceId: "s",
+            token: "0123456789abcdefghjkmnpq",
             instanceName: "same")
         let b = try IntemptInstance.initialize(
-            apiKey: "pfx.secret", orgId: "o", projectId: "p", sourceId: "s",
+            token: "0123456789abcdefghjkmnpq",
             instanceName: "same")
         XCTAssertTrue(a === b)
     }
@@ -126,7 +117,7 @@ final class IntemptInstanceTests: XCTestCase {
             group.enter()
             DispatchQueue.global().async {
                 if let i = try? IntemptInstance.initialize(
-                    apiKey: "pfx.secret", orgId: "o", projectId: "p", sourceId: "s",
+                    token: "0123456789abcdefghjkmnpq",
                     instanceName: name)
                 {
                     lock.lock()
@@ -142,7 +133,7 @@ final class IntemptInstanceTests: XCTestCase {
 
     func testMainInstanceAndNamedLookup() throws {
         _ = try IntemptInstance.initialize(
-            apiKey: "pfx.secret", orgId: "o", projectId: "p", sourceId: "s")
+            token: "0123456789abcdefghjkmnpq")
         XCTAssertNotNil(IntemptInstance.mainInstance())
         XCTAssertNotNil(IntemptInstance.instance(named: "default"))
         XCTAssertNil(IntemptInstance.instance(named: "nope"))

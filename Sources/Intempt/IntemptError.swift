@@ -25,15 +25,8 @@ public enum IntemptError: Error, Equatable {
 
     // MARK: Credentials
 
-    /// The API key was not in `prefix.secret` form. Carries only a length
-    /// hint — never key material, which would leak into crash reports.
-    case malformedAPIKey(length: Int)
-
-    /// The per-source token could not be decoded. `reason` never contains token material.
+    /// The source token is not 24 lowercase Crockford characters. `reason` never contains token material.
     case malformedSourceToken(reason: String)
-
-    /// Both a token and an API key were passed; one client has one credential.
-    case conflictingCredentials
 
     /// A required identifier was empty at initialize time.
     case missingConfiguration(field: String)
@@ -93,12 +86,8 @@ extension IntemptError {
 extension IntemptError: CustomStringConvertible {
     public var description: String {
         switch self {
-        case .malformedAPIKey(let length):
-            return "API key must be in prefix.secret form (received \(length) characters)"
         case .malformedSourceToken(let reason):
             return "malformed source token: \(reason)"
-        case .conflictingCredentials:
-            return "pass either token or apiKey, not both"
         case .missingConfiguration(let field):
             return "missing required configuration: \(field)"
         case .invalidPropertyValue(let key):
