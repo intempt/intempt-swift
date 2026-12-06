@@ -244,7 +244,7 @@ final class UpstreamComparisonTests: XCTestCase {
     }
 
     func test_intempt_credentialsRedactAcrossAllThreePaths() throws {
-        let c = try IntemptCredentials(apiKey: "pfx.TOPSECRET")
+        let c = try IntemptCredentials(token: "0123456789abcdefghjkmnpq")
         var out = String()
         dump(c, to: &out)
 

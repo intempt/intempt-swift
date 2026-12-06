@@ -64,66 +64,46 @@ enum EventConstants {
     static let eventIdPrefix = "ev_"
 }
 
-/// Every endpoint a client SDK talks to: the four ingestion routes enumerated
-/// from intemptjs's `fetch(` call sites, plus the push webhook the Android SDK
-/// already posts to.
+/// Every endpoint a client SDK talks to: the short source-token routes of contracts.md C-7.2b, plus
+/// the push webhook the Android SDK already posts to. The token names the source, so no path
+/// carries an org, project or source id.
 enum Endpoint {
-    /// Batched events — identify, group, record, track, product all
-    /// funnel here as one mixed-type `{"track":[...]}` envelope.
-    case track(org: String, project: String, sourceId: String, useIPForGeolocation: Bool)
+    /// Batched events: identify, group, record, track, product all funnel here as one mixed-type
+    /// `{"track":[...]}` envelope.
+    ///
+    /// `?ip=1` lets Intempt derive country, region and city from the address the request already
+    /// arrives on; `?ip=0` asks it not to. Copied from mixpanel-swift's `useIPAddressForGeolocation`.
+    case track(useIPForGeolocation: Bool)
     /// Consent is separate, unbatched and sent immediately.
-    case consents(org: String, project: String)
-    /// Experiments and personalizations, read by `choose()`. Never flags (D20): those are `flags`.
-    ///
-    /// A native SDK runs on a device and is still an `api`-channel consumer, because there is no
-    /// visual editor for a native surface: the value is authored as a payload and the integrator
-    /// writes the branch. `choose-web` is intemptjs alone, where a change is applied against the
-    /// DOM and the caller never branches.
-    case chooseApi(org: String, project: String)
-    /// The F32 flag routes: evaluate, all, expose and the stream.
-    case flags(org: String, project: String, route: FlagRoute)
+    case consents
+    /// Experiments, personalizations and flags in one answer. Flags and choices are read with
+    /// `exposure: false`; the exposure goes to `.expose` when app code reads the value.
+    case choose
+    /// Batched exposures, 1..100 per call.
+    case expose
     /// Product recommendation feeds.
-    case feed(org: String, project: String, feedId: String)
-    /// Push delivery, bounce and open reports.
-    ///
-    /// Org and project are not in the path: they travel in the body, because
-    /// the ids come from the notification's own payload rather than from the
-    /// SDK's configuration, and the report must be attributable to the send even
-    /// when the reporting process is not the one that was configured for it.
+    case feed(feedId: String)
+    /// Push delivery, bounce and open reports. Org and project travel in the body, because the ids
+    /// come from the notification's own payload.
     case pushNotificationWebhook
 
     var path: String {
         switch self {
-        case .track(let org, let project, let sourceId, let useIPForGeolocation):
-            // `?ip=1` lets Intempt derive country, region and city from the address the request
-            // already arrives on; `?ip=0` asks it not to. The device never handles its own address
-            // and no third party is involved. Copied from mixpanel-swift's
-            // `useIPAddressForGeolocation`, so a customer migrating does not have to look it up.
-            return "/\(org)/projects/\(project)/sources/\(sourceId)/track?ip="
-                + (useIPForGeolocation ? "1" : "0")
-        case .consents(let org, let project):
-            return "/\(org)/projects/\(project)/consents/data"
-        case .chooseApi(let org, let project):
-            return "/\(org)/projects/\(project)/optimization/choose-api"
-        case .flags(let org, let project, let route):
-            return "/\(org)/projects/\(project)\(route.rawValue)"
-        case .feed(let org, let project, let feedId):
-            return "/\(org)/projects/\(project)/feeds/\(feedId)/data"
-        case .pushNotificationWebhook:
-            return "/webhooks/events/push-notification"
+        case .track(let useIPForGeolocation):
+            return "/track?ip=" + (useIPForGeolocation ? "1" : "0")
+        case .consents: return "/consents/data"
+        case .choose: return "/choose"
+        case .expose: return "/expose"
+        case .feed(let feedId): return "/feeds/\(feedId)/data"
+        case .pushNotificationWebhook: return "/webhooks/events/push-notification"
         }
     }
 
-    /// `/v1` for the ingestion routes, nothing for the webhook.
-    ///
-    /// Kept apart from `path` so `path` stays the org/project-scoped string the
-    /// wire tests already assert, and so the difference is a value a test can
-    /// read rather than a string two call sites have to remember to concatenate
-    /// differently.
+    /// `/v1` for the short routes, nothing for the webhook.
     var versionPrefix: String {
         switch self {
         case .pushNotificationWebhook: return ""
-        case .track, .consents, .chooseApi, .flags, .feed: return "/v1"
+        case .track, .consents, .choose, .expose, .feed: return "/v1"
         }
     }
 

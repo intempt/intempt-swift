@@ -3,6 +3,23 @@
 All notable changes to the Intempt Swift SDK are documented here. This project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] — unreleased
+
+### Changed — BREAKING (semver-major)
+
+- **The SDK authenticates with the short source token only.** `IntemptInstance.initialize(token:instanceName:useIPAddressForGeolocation:)`
+  replaces every apiKey/orgId/projectId/sourceId initialiser. Every request carries
+  `Authorization: Source <token>` and `X-Intempt-App-Id` (bundle ID). API keys, JWT claim parsing and
+  `IntemptError.malformedAPIKey` / `conflictingCredentials` are gone.
+- **Short routes:** `/v1/track` (keeps `?ip=`), `/v1/choose`, `/v1/expose`, `/v1/feeds/{feedId}/data`,
+  `/v1/consents/data`. No body carries a `sourceId` any more. The push webhook stays on its old route.
+- **Flags ride `/v1/choose`** (`exposure: false`, read from the answer's `flags` map). `/flags/*`, the flag
+  stream (`FlagStream`, `Network.openStream`) and the freshness cache are removed; an in-memory last-known
+  value still answers an outage. A 404 on the route is now a general error, not "flag not found".
+- **Exposure is sent on read** to `/v1/expose` in batches, deduplicated per session; `choose()` exposes the
+  choices it returns.
+- `apns_token_<sourceId>` is now the constant attribute `apns_token_` (no source id exists on the device).
+
 ## [0.7.0] — unreleased
 
 ### Changed — BREAKING (semver-major)

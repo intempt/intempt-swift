@@ -9,10 +9,9 @@
 //
 //  Modifications by Intempt Technologies, Inc. (Apache License 2.0, §4(b)):
 //    - Intempt's public API surface and wire models throughout.
-//    - `initialize` collects org / project / sourceId, which the endpoints
-//      require, and THROWS on blank input. The old Obj-C SDK logged an error
-//      and continued: NSAssert compiles out in Release, so blank credentials
-//      produced requests to ".../(null)/projects/(null)/..." forever (F-04).
+//    - `initialize` takes the short source token only and THROWS on a malformed one. The old
+//      Obj-C SDK logged an error and continued: NSAssert compiles out in Release, so blank
+//      credentials produced requests to ".../(null)/projects/(null)/..." forever (F-04).
 //    - Opt-out performs a full purge AND clears identity. intemptjs only
 //      sets a flag and leaves the queue intact.
 //    - consent(.reject) routes through the same gate as optOut. The old SDK
@@ -53,33 +52,18 @@ public final class IntemptInstance {
     ///   review. Declaring a category the app may not exercise is the safe direction; claiming one
     ///   it does exercise is not.
     ///
-    /// - Throws: `IntemptError.malformedAPIKey` if the key is not
-    ///   `prefix.secret`; `IntemptError.missingConfiguration` if any
-    ///   identifier is blank.
+    /// - Parameter token: the 24-character source token created with the source. Sent as
+    ///   `Authorization: Source <token>` with the app's bundle id; org, project and source are
+    ///   resolved by the gateway, so nothing else is configured here.
+    /// - Throws: `IntemptError.malformedSourceToken` if the token is not 24 lowercase Crockford
+    ///   base32 characters.
     @discardableResult
     public static func initialize(
-        apiKey: String,
-        orgId: String,
-        projectId: String,
-        sourceId: String,
+        token: String,
         instanceName: String = "default",
         useIPAddressForGeolocation: Bool = true
     ) throws -> IntemptInstance {
-        let credentials = try IntemptCredentials(apiKey: apiKey)
-        return try register(
-            credentials: credentials, orgId: orgId, projectId: projectId, sourceId: sourceId,
-            instanceName: instanceName, useIPAddressForGeolocation: useIPAddressForGeolocation)
-    }
-
-    private static func register(
-        credentials: IntemptCredentials, orgId: String, projectId: String, sourceId: String,
-        instanceName: String, useIPAddressForGeolocation: Bool
-    ) throws -> IntemptInstance {
-        for (value, field) in [(orgId, "orgId"), (projectId, "projectId"), (sourceId, "sourceId")] {
-            guard !value.trimmingCharacters(in: .whitespaces).isEmpty else {
-                throw IntemptError.missingConfiguration(field: field)
-            }
-        }
+        let credentials = try IntemptCredentials(token: token)
         // Resolves screen/scene facts on the main thread before any event is
         // enqueued on a background queue.
         AutomaticProperties.warm()
@@ -102,8 +86,7 @@ public final class IntemptInstance {
                 return existing
             }
             let created = IntemptInstance(
-                credentials: credentials, orgId: orgId, projectId: projectId,
-                sourceId: sourceId, instanceName: instanceName,
+                credentials: credentials, instanceName: instanceName,
                 useIPAddressForGeolocation: useIPAddressForGeolocation)
             instances[instanceName] = created
             // Before checkVersion, so App Install lands inside a started session.
@@ -112,28 +95,6 @@ public final class IntemptInstance {
             created.flusher.startTimer()
             return created
         }
-    }
-
-    /// Initializes from a per-source token; org, project and source come from its claims.
-    ///
-    /// - Parameter apiKey: Exists only so passing both credentials is a reported error
-    ///   (`IntemptError.conflictingCredentials`) instead of a silent precedence choice.
-    /// - Throws: `IntemptError.malformedSourceToken` if the token cannot be decoded or lacks an
-    ///   `org`, `project` or `source` claim.
-    @discardableResult
-    public static func initialize(
-        token: String,
-        apiKey: String? = nil,
-        instanceName: String = "default",
-        useIPAddressForGeolocation: Bool = true
-    ) throws -> IntemptInstance {
-        guard apiKey == nil else { throw IntemptError.conflictingCredentials }
-        let credentials = try IntemptCredentials(token: token)
-        let claims = credentials.claims!
-        return try register(
-            credentials: credentials, orgId: claims.org, projectId: claims.project,
-            sourceId: claims.source, instanceName: instanceName,
-            useIPAddressForGeolocation: useIPAddressForGeolocation)
     }
 
     public static func mainInstance() -> IntemptInstance? {
@@ -152,9 +113,6 @@ public final class IntemptInstance {
     // MARK: - State
 
     let credentials: IntemptCredentials
-    let orgId: String
-    let projectId: String
-    let sourceId: String
     let instanceName: String
 
     let identity: IdentityManager
@@ -164,6 +122,7 @@ public final class IntemptInstance {
     private let personalization: Personalization
     private let flags: Flags
     private let chooser: Choose
+    private let exposures: ExposureQueue
     let pushWebhook: PushWebhookSender
     var automatic: AutomaticEvents!
     /// Held so its observers live as long as the instance; `deinit` removes them.
@@ -184,9 +143,6 @@ public final class IntemptInstance {
 
     private init(
         credentials: IntemptCredentials,
-        orgId: String,
-        projectId: String,
-        sourceId: String,
         instanceName: String,
         useIPAddressForGeolocation: Bool = true,
         storeOverride: UserDefaults = .standard,
@@ -195,9 +151,6 @@ public final class IntemptInstance {
     ) {
         self.credentials = credentials
         self.useIPAddressForGeolocation = useIPAddressForGeolocation
-        self.orgId = orgId
-        self.projectId = projectId
-        self.sourceId = sourceId
         self.instanceName = instanceName
         self.stateQueue = DispatchQueue(label: "com.intempt.instance.\(instanceName)", qos: .utility)
         self.identity = IdentityManager(namespace: instanceName, store: storeOverride)
@@ -206,30 +159,29 @@ public final class IntemptInstance {
         self.network = network
         self.flusher = Flush(
             db: db, network: network, credentials: credentials,
-            orgId: orgId, projectId: projectId, sourceId: sourceId,
             useIPAddressForGeolocation: useIPAddressForGeolocation)
-        self.personalization = Personalization(
-            network: network, credentials: credentials,
-            orgId: orgId, projectId: projectId, sourceId: sourceId)
-        let flagTransport = FlagTransport(
-            network: network, credentials: credentials, orgId: orgId, projectId: projectId)
-        self.flags = Flags(
-            deps: Flags.Deps(
-                sourceId: sourceId,
-                device: Personalization.deviceClass,
-                keyPrefix: credentials.prefix,
-                post: { route, body, done in flagTransport.post(route, body, completion: done) },
-                openStream: { flagTransport.openStream($0) },
+        self.personalization = Personalization(network: network, credentials: credentials)
+        let flagTransport = FlagTransport(network: network, credentials: credentials)
+        let exposures = ExposureQueue(
+            deps: ExposureQueue.Deps(
+                post: { body, done in flagTransport.postExpose(body, completion: done) },
                 schedule: { delay, work in
                     DispatchQueue.global(qos: .utility).asyncAfter(
                         deadline: .now() + delay, execute: work)
-                },
+                }))
+        self.exposures = exposures
+        self.flags = Flags(
+            deps: Flags.Deps(
+                device: Personalization.deviceClass,
+                keyPrefix: credentials.fingerprint,
+                post: { body, done in flagTransport.postChoose(body, completion: done) },
+                expose: { who, item in exposures.add(who, item) },
                 now: Date.init))
         self.chooser = Choose(
             deps: Choose.Deps(
-                sourceId: sourceId,
                 device: Personalization.deviceClass,
-                post: { body, done in flagTransport.postChoose(body, completion: done) }))
+                post: { body, done in flagTransport.postChoose(body, completion: done) },
+                expose: { who, item in exposures.add(who, item) }))
         self.pushWebhook = PushWebhookSender(network: network, credentials: credentials)
 
         // Re-asked before every retry. The webhook's backoff outlives the call
@@ -262,7 +214,7 @@ public final class IntemptInstance {
                 // Leaving the app ends the session, so the next foreground starts a new one
                 // rather than waiting out the 30-minute idle rollover.
                 self.identity.closeCurrentSession()
-                self.flags.pauseStream()
+                self.exposures.flush()
 
                 // Hold a background assertion so a flush that starts as the app
                 // suspends is not frozen mid-request.
@@ -275,9 +227,8 @@ public final class IntemptInstance {
         }
     }
 
-    /// The flag stream reconnects on a timer that outlives every caller; only this ends it.
     deinit {
-        flags.close()
+        exposures.close()
     }
 
     /// Test-only constructor: injects the store, database directory and network.
@@ -287,10 +238,7 @@ public final class IntemptInstance {
     /// silently also be asserting session-start behaviour; the automatic path
     /// has its own tests. Pass `automaticEvents:` to exercise it.
     static func makeForTesting(
-        apiKey: String = "pfx.secret",
-        orgId: String = "acme",
-        projectId: String = "web",
-        sourceId: String = "1",
+        token: String = "0123456789abcdefghjkmnpq",
         instanceName: String = "test-\(UUID().uuidString)",
         store: UserDefaults,
         databaseDirectory: URL,
@@ -299,8 +247,7 @@ public final class IntemptInstance {
             sessions: false, versionChanges: false, appStateChanges: false)
     ) throws -> IntemptInstance {
         let instance = IntemptInstance(
-            credentials: try IntemptCredentials(apiKey: apiKey),
-            orgId: orgId, projectId: projectId, sourceId: sourceId,
+            credentials: try IntemptCredentials(token: token),
             instanceName: instanceName, storeOverride: store,
             databaseDirectory: databaseDirectory, network: network)
         instance.automaticEvents = automaticEvents
@@ -463,7 +410,6 @@ public final class IntemptInstance {
         let model = ConsentModel(
             action: action,
             profileId: identity.profileId,
-            sourceId: sourceId,
             source: Self.platformName,
             validUntil: ConsentModel.expiry(after: validUntil, from: Date()),
             email: email, message: message, category: category)
@@ -575,13 +521,12 @@ public final class IntemptInstance {
     /// The flag's value for this person, or `defaultValue` when nothing was served or the read
     /// failed. Flags only: an experiment or personalization is read with `choose`.
     ///
-    /// One `/flags/evaluate` call, which records the exposure on the server. While the flag
-    /// stream is connected, an answer younger than 60 s is served from memory; the stream drops a
-    /// changed key at once.
+    /// One `POST /v1/choose` call asked with `exposure: false`; the exposure of the served
+    /// variation is queued when this returns a value, and sent in a batch to `/v1/expose`.
     ///
-    /// - Parameter disableExposure: true evaluates without recording an exposure, for a value read
-    ///   ahead of rendering it (pre-render, prefetch). Leave it false where the value is shown:
-    ///   that read is what counts the person as exposed (INT-7456).
+    /// - Parameter disableExposure: true queues no exposure, for a value read ahead of rendering
+    ///   it (pre-render, prefetch). Leave it false where the value is shown: that read is what
+    ///   counts the person as exposed (INT-7456).
     public func variation(
         key: String,
         context: FlagContext? = nil,
@@ -630,7 +575,7 @@ public final class IntemptInstance {
         return FlagContext(userId: context?.userId, profileId: supplied ?? identity.profileId)
     }
 
-    /// Every flag served to this person, in one `/flags/all` call that records nothing.
+    /// Every flag served to this person, in one `/v1/choose` call that records nothing.
     ///
     /// The first read of each served key from the returned `FlagValues` records its exposure, once
     /// per map, so a screen that prefetches twelve flags and shows one counts one. `keys` and
@@ -866,7 +811,7 @@ public final class IntemptInstance {
         // matches no column and the token is silently dropped after a 201.
         return record(
             eventTitle: EventNames.appInstallUpgrade,
-            userAttributes: [EventKeys.apnsToken(sourceId: sourceId): hex])
+            userAttributes: [EventKeys.apnsToken: hex])
     }
 
     /// Reports that a push was opened. Call from

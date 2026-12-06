@@ -123,10 +123,10 @@ final class ModelsTests: XCTestCase {
 
     func testConsentFieldSetAndPlatformSource() {
         let m = ConsentModel(
-            action: .reject, profileId: "p1", sourceId: "src1", source: "ios",
+            action: .reject, profileId: "p1", source: "ios",
             validUntil: 123, email: nil, message: nil, category: nil)
         let p = m.toPayload()
-        XCTAssertEqual(keys(p), ["action", "profileId", "sourceId", "source", "validUntil"])
+        XCTAssertEqual(keys(p), ["action", "profileId", "source", "validUntil"])
         XCTAssertEqual(p["action"] as? String, "reject")
         XCTAssertEqual(p["source"] as? String, "ios", "native must not report intemptjs's \"web\"")
     }

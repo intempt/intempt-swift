@@ -8,7 +8,7 @@
 //  Licensed under the Apache License, Version 2.0.
 //
 //  Modifications by Intempt Technologies, Inc. (Apache License 2.0, §4(b)):
-//    - Intempt's URL shape (org/project/source-scoped) and Basic auth.
+//    - Intempt's short source-token routes and `Authorization: Source` header.
 //    - Status classification is explicit and exhaustive. The old Obj-C SDK
 //      branched on `error != nil`, and under NSURLSession that is nil for
 //      401/403/429/500 — so every server error was treated as success and
@@ -20,8 +20,7 @@
 //    - Completion-handler based, matching upstream: bridging to async/await
 //      would lose the serial-queue mutual exclusion that keeps concurrent
 //      flushes from interleaving.
-//    - A per-request timeout for render-path reads, and the `/flags/stream`
-//      server-sent-events connection (`openStream`).
+//    - A per-request timeout for render-path reads.
 //
 import Foundation
 
@@ -52,10 +51,6 @@ protocol URLSessionProtocol: AnyObject {
         _ request: URLRequest,
         completion: @escaping (Data?, URLResponse?, Error?) -> Void
     )
-
-    /// A long-lived GET whose body arrives as server-sent events. Part of the session contract so
-    /// a test double never lets a test open a real connection.
-    func openStream(_ request: URLRequest, handlers: StreamHandlers) -> StreamHandle
 }
 
 extension URLSession: URLSessionProtocol {
@@ -64,12 +59,6 @@ extension URLSession: URLSessionProtocol {
         completion: @escaping (Data?, URLResponse?, Error?) -> Void
     ) {
         dataTask(with: request, completionHandler: completion).resume()
-    }
-
-    /// Runs on a session of its own: a delegate is what delivers the body in chunks, and a
-    /// session's delegate is fixed at creation, so `self` (usually `.shared`) cannot carry it.
-    func openStream(_ request: URLRequest, handlers: StreamHandlers) -> StreamHandle {
-        SSEConnection.open(request, handlers: handlers)
     }
 }
 
@@ -114,33 +103,6 @@ final class Network {
         // and setting it manually is unsupported.
         return request
     }
-
-    /// `GET` with the same authentication as every other route. `timeoutInterval` is the idle
-    /// limit between chunks: the server sends a heartbeat every 15 s, so 45 s without one is a
-    /// dead connection.
-    func openStream(
-        endpoint: Endpoint,
-        credentials: IntemptCredentials,
-        handlers: StreamHandlers
-    ) -> StreamHandle {
-        guard let url = endpoint.url(host: host) else {
-            handlers.onClose()
-            return StreamHandle {}
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = Network.streamIdleTimeout
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        request.setValue(credentials.authorizationHeader, forHTTPHeaderField: "Authorization")
-        if let appId = credentials.appId {
-            request.setValue(appId, forHTTPHeaderField: "X-Intempt-App-Id")
-        }
-        request.setValue("intempt-swift/\(Intempt.sdkVersion)", forHTTPHeaderField: "User-Agent")
-        return session.openStream(request, handlers: handlers)
-    }
-
-    static let streamIdleTimeout: TimeInterval = 45
 
     func send(_ request: URLRequest, completion: @escaping (HTTPOutcome) -> Void) {
         session.perform(request) { data, response, error in

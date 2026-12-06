@@ -4,7 +4,7 @@ import XCTest
 
 final class NetworkTests: XCTestCase {
 
-    private let creds = try! IntemptCredentials(apiKey: "pfx.secret")
+    private let creds = try! IntemptCredentials(token: "0123456789abcdefghjkmnpq")
 
     private func response(_ status: Int, headers: [String: String] = [:]) -> HTTPURLResponse {
         HTTPURLResponse(
@@ -17,18 +17,18 @@ final class NetworkTests: XCTestCase {
     func testTrackRequestShape() throws {
         let net = Network()
         let req = try net.makeRequest(
-            endpoint: .track(org: "acme", project: "web", sourceId: "42", useIPForGeolocation: true),
+            endpoint: .track(useIPForGeolocation: true),
             credentials: creds,
             body: ["track": []])
 
         XCTAssertEqual(
             req.url?.absoluteString,
-            "https://api.intempt.com/v1/acme/projects/web/sources/42/track?ip=1")
+            "https://api.intempt.com/v1/track?ip=1")
         XCTAssertEqual(req.httpMethod, "POST")
         XCTAssertEqual(req.value(forHTTPHeaderField: "Content-Type"), "application/json")
         XCTAssertEqual(
             req.value(forHTTPHeaderField: "Authorization"),
-            "Basic " + Data("pfx:secret".utf8).base64EncodedString())
+            "Source 0123456789abcdefghjkmnpq")
         XCTAssertNotNil(req.httpBody)
     }
 
@@ -36,17 +36,17 @@ final class NetworkTests: XCTestCase {
     /// produced duplicate headers behind some proxies in the old SDK.
     func testContentLengthIsNotSetManually() throws {
         let req = try Network().makeRequest(
-            endpoint: .track(org: "a", project: "b", sourceId: "1", useIPForGeolocation: true),
+            endpoint: .track(useIPForGeolocation: true),
             credentials: creds, body: ["track": []])
         XCTAssertNil(req.value(forHTTPHeaderField: "Content-Length"))
     }
 
     func testConsentRequestGoesToItsOwnEndpoint() throws {
         let req = try Network().makeRequest(
-            endpoint: .consents(org: "acme", project: "web"),
+            endpoint: .consents,
             credentials: creds, body: ["action": "reject"])
         let url = req.url!.absoluteString
-        XCTAssertEqual(url, "https://api.intempt.com/v1/acme/projects/web/consents/data")
+        XCTAssertEqual(url, "https://api.intempt.com/v1/consents/data")
         XCTAssertFalse(url.contains("/track"), "consent must not route through /track")
     }
 

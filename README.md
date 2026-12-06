@@ -62,10 +62,7 @@ exists.
 import Intempt
 
 let intempt = try IntemptInstance.initialize(
-    apiKey: "yourPrefix.yourSecret",
-    orgId: "your-org",
-    projectId: "your-project",
-    sourceId: "your-source-id"
+    token: "your24characterSourceToken"
 )
 
 intempt.track(eventTitle: "Checkout Started", data: [
@@ -85,9 +82,12 @@ for constants (`sdkVersion`, `defaultFeedFields`), not an entry point.
 Later, reach the same instance from anywhere with `IntemptInstance.mainInstance()`,
 which returns an optional rather than trapping if you call it before `initialize`.
 
-`initialize` throws rather than logging and continuing. A blank `orgId` is a
-build-time integration error, and silently posting to `.../(null)/projects/...`
-forever is not a recovery.
+`initialize` throws rather than logging and continuing. The only credential is the
+24-character source token created with the source (lowercase Crockford base32, no
+prefix); a malformed token is a build-time integration error. Every request carries
+`Authorization: Source <token>` and `X-Intempt-App-Id` (the app's bundle ID), and the
+gateway resolves organisation, project and source from the token. There are no API
+keys, org, project or source ids in the SDK.
 
 ## Public API
 
@@ -159,12 +159,13 @@ flag call throws. A served value of the wrong type falls back to your default to
 — a flag configured as a string and read as a bool returns your default, never
 `true` — and `variationDetail` says `TYPE_MISMATCH`.
 
-Each read is one `/flags/evaluate` request, which records the exposure. The first
-read also opens the `/flags/stream` connection; while it is connected, an answer
-younger than 60 s is served from memory, and a changed or killed flag is dropped
-at once. When a read fails, the last-known value (at most 24 h old) is served with
-reason `.cached`. Pass `disableExposure: true` to a read made ahead of rendering:
-it goes to `/flags/all` for that one key and records nothing.
+Each read is one `POST /v1/choose` request that names the key and asks for
+`exposure: false`; the value comes from the `flags` map of the answer. The exposure
+is queued when the value is read and sent in batches to `POST /v1/expose` (up to
+100 per call, flushed every second and when the app goes to the background). There is
+no stream and no downloaded flag store. When a read fails, the last-known value in
+memory (at most 24 h old) is served with reason `.cached`. Pass
+`disableExposure: true` to a read made ahead of rendering: it queues no exposure.
 
 Every flag at once:
 
@@ -258,7 +259,7 @@ intempt.reset()           // new identity, empty queue
 
 ```swift
 IntemptInstance.initialize(
-    apiKey: apiKey, orgId: orgId, projectId: projectId, sourceId: sourceId,
+    token: sourceToken,
     useIPAddressForGeolocation: false)
 ```
 
@@ -332,7 +333,7 @@ intempt.trackPushReceived(userInfo) // didReceiveRemoteNotification, incl. silen
 Pass the **raw `Data`**. Do not stringify it first: the widespread
 `token.description` idiom has produced the literal `"32 bytes"` since iOS 13,
 and `setPushToken` returns `false` rather than registering that. The token is
-sent as `apns_token_<sourceId>` on an *App Install/Upgrade* event, which is how
+sent as `apns_token_` on an *App Install/Upgrade* event, which is how
 the destinations job finds the device.
 
 APNs only. There is no Firebase or FCM dependency at any layer.
