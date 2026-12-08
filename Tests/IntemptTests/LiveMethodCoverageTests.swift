@@ -82,7 +82,7 @@ final class LiveMethodCoverageTests: IntemptTestCase {
     /// Every public entry point, against the live project, in one pass.
     func testEveryPublicMethodAgainstTheLiveProject() throws {
         let c = try credentials()
-        
+
         let intempt = try IntemptInstance.makeForTesting(
             token: c.token,
             store: defaults, databaseDirectory: tempDir,

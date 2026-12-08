@@ -270,9 +270,11 @@ final class FlagEvaluateTests: FlagEvaluatorTestCase {
 
     func testAServedValueCarriesTheAnswerFields() {
         let flags = makeFlags()
-        remote.reply(FakeFlagRemote.ok(
+        remote.reply(
+            FakeFlagRemote.ok(
                 #"{"key":"k","value":"B","variationId":42,"valueType":"string","reason":"targeted","rule":2,"variant":"blue"}"#
-            ))
+            )
+        )
         let result = detail(flags)
         XCTAssertEqual(
             result,
@@ -622,7 +624,9 @@ final class FlagCacheTests: FlagEvaluatorTestCase {
 
     func testADeletedFlagNeverComesBackFromTheCache() {
         let flags = makeFlags()
-        remote.reply(served, FakeFlagRemote.ok(#"{"flags":[{"key":"other","value":1}]}"#), .failed(.server, status: 500))
+        remote.reply(
+            served, FakeFlagRemote.ok(#"{"flags":[{"key":"other","value":1}]}"#), .failed(.server, status: 500)
+        )
         _ = detail(flags)
         XCTAssertEqual(detail(flags)?.errorCode, .flagNotFound)
         XCTAssertEqual(detail(flags)?.value, .string("fallback"), "the answer without it forgot it")
