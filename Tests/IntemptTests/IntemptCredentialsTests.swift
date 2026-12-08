@@ -69,7 +69,10 @@ final class IntemptCredentialsTests: XCTestCase {
         var asked: URL?
         let id = IntemptCredentials.appId(
             bundleURL: appex, bundleIdentifier: "com.example.shop.notify",
-            hostBundleIdentifier: { asked = $0; return "com.example.shop" })
+            hostBundleIdentifier: {
+                asked = $0
+                return "com.example.shop"
+            })
         XCTAssertEqual(id, "com.example.shop")
         XCTAssertEqual(asked?.path, "/Apps/Shop.app")
     }
