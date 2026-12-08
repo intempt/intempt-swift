@@ -80,19 +80,13 @@ enum DemoConfig {
 
     static func start() {
         let environment = ProcessInfo.processInfo.environment
-        guard
-            let apiKey = environment["INTEMPT_API_KEY"],
-            let orgId = environment["INTEMPT_ORG_ID"],
-            let projectId = environment["INTEMPT_PROJECT_ID"],
-            let sourceId = environment["INTEMPT_SOURCE_ID"]
-        else {
+        guard let token = environment["INTEMPT_SOURCE_TOKEN"] else {
             DemoLog.append("no credentials — set INTEMPT_* in the scheme's environment")
             return
         }
 
         do {
-            let instance = try Intempt.initializeShared(
-                apiKey: apiKey, orgId: orgId, projectId: projectId, sourceId: sourceId)
+            let instance = try Intempt.initializeShared(token: token)
 
             // Short interval so the demo shows delivery without a 60s wait.
             instance.flushInterval = 10
@@ -126,11 +120,8 @@ extension Intempt {
     }
 
     @discardableResult
-    static func initializeShared(
-        apiKey: String, orgId: String, projectId: String, sourceId: String
-    ) throws -> IntemptInstance {
-        let instance = try IntemptInstance.initialize(
-            apiKey: apiKey, orgId: orgId, projectId: projectId, sourceId: sourceId)
+    static func initializeShared(token: String) throws -> IntemptInstance {
+        let instance = try IntemptInstance.initialize(token: token)
         sharedLock.lock()
         _shared = instance
         sharedLock.unlock()

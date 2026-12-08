@@ -45,10 +45,7 @@ jobs:
       # without secrets still gets a green suite.
       - name: Test
         env:
-          INTEMPT_API_KEY: ${{ secrets.INTEMPT_API_KEY }}
-          INTEMPT_ORG_ID: ${{ secrets.INTEMPT_ORG_ID }}
-          INTEMPT_PROJECT_ID: ${{ secrets.INTEMPT_PROJECT_ID }}
-          INTEMPT_SOURCE_ID: ${{ secrets.INTEMPT_SOURCE_ID }}
+          INTEMPT_SOURCE_TOKEN: ${{ secrets.INTEMPT_SOURCE_TOKEN }}
         run: |
           set -o pipefail
           swift test --parallel --enable-code-coverage 2>&1 | tee swift-test.log
@@ -149,10 +146,7 @@ jobs:
       # the background-task assertion and APNs formatting on a real simulator.
       - name: Build and test demo
         env:
-          INTEMPT_API_KEY: ${{ secrets.INTEMPT_API_KEY }}
-          INTEMPT_ORG_ID: ${{ secrets.INTEMPT_ORG_ID }}
-          INTEMPT_PROJECT_ID: ${{ secrets.INTEMPT_PROJECT_ID }}
-          INTEMPT_SOURCE_ID: ${{ secrets.INTEMPT_SOURCE_ID }}
+          INTEMPT_SOURCE_TOKEN: ${{ secrets.INTEMPT_SOURCE_TOKEN }}
         run: |
           set -o pipefail
           xcodebuild test \
@@ -178,10 +172,7 @@ jobs:
       # entirely, so swapping the two names passed every test.
       - name: Plant defects and require the suite to catch them
         env:
-          INTEMPT_API_KEY: ${{ secrets.INTEMPT_API_KEY }}
-          INTEMPT_ORG_ID: ${{ secrets.INTEMPT_ORG_ID }}
-          INTEMPT_PROJECT_ID: ${{ secrets.INTEMPT_PROJECT_ID }}
-          INTEMPT_SOURCE_ID: ${{ secrets.INTEMPT_SOURCE_ID }}
+          INTEMPT_SOURCE_TOKEN: ${{ secrets.INTEMPT_SOURCE_TOKEN }}
         run: ./scripts/mutation-test.sh
 
   perf:

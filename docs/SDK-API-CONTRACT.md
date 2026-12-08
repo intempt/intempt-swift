@@ -141,11 +141,12 @@ Android's deliberate removal was right and drafting from Swift had quietly overr
 ## Initialisation
 
 ```
-initialize(apiKey, orgId, projectId, sourceId, instanceName = "default",
+initialize(token, instanceName = "default",
            useIPAddressForGeolocation = true) -> Instance
 ```
 
-Throws on a malformed API key (not `prefix.secret`) and on any blank identifier.
+Throws `malformedSourceToken` when the token is not 24 lowercase Crockford base32 characters
+(plan.md Decisions 6 Dec items 7, 17: the short source token replaces apiKey/orgId/projectId/sourceId).
 
 `useIPAddressForGeolocation` decides whether Intempt derives country, region and city
 from the address the request arrives on. It defaults to **on**, matching what ingestion
@@ -384,7 +385,7 @@ connected, drop a changed key at once, and serve the last-known value (24 h) on 
 
 Reasons: the server's `targeted`, `not_targeted`, `not_in_rollout`, `off`, `killed`,
 `not_client_side`, passed through; SDK-local `cached` and `error`. Error codes: `FLAG_NOT_FOUND`
-(invalid key, or 404), `TYPE_MISMATCH`, `TARGETING_KEY_MISSING`, `GENERAL`. No flag call throws.
+(a key the answer does not contain; a 404 on the choose route is `GENERAL`, since it means the source, not the flag, is unknown), `TYPE_MISMATCH`, `TARGETING_KEY_MISSING`, `GENERAL`. No flag call throws.
 
 The rules below are kept for the record; where they name choose-api for a flag read, the
 paragraph above replaces them.

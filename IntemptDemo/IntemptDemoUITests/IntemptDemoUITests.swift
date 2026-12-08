@@ -25,9 +25,7 @@ final class IntemptDemoUITests: XCTestCase {
         app = XCUIApplication()
         // Credentials come from the CI environment; absent them the app logs
         // that it could not initialize and the SDK-behaviour tests skip.
-        for key in [
-            "INTEMPT_API_KEY", "INTEMPT_ORG_ID", "INTEMPT_PROJECT_ID", "INTEMPT_SOURCE_ID",
-        ] {
+        for key in ["INTEMPT_SOURCE_TOKEN"] {
             if let value = ProcessInfo.processInfo.environment[key] {
                 app.launchEnvironment[key] = value
             }

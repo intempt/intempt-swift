@@ -68,7 +68,7 @@ MUTANTS=(
 "Sources/Intempt/Flags.swift|case .cached, .unanswered, .error: return .unanswered|case .cached, .unanswered: return .unanswered|an SDK-local reason arriving on the wire must not be trusted as an answer"
 "Sources/Intempt/Flags.swift|guard let raw, let reason = FlagReason(rawValue: raw) else { return .unanswered }|guard let raw, let reason = FlagReason(rawValue: raw) else { return .off }|an answer without a known reason must not read as a deliberate off state (EXP-SERVE-001, F6 #4)"
 "Sources/Intempt/Flags.swift|if let declared, declared != rawValue { return false }|if let declared, declared == \"never\" { return false }|the server's declared valueType decides a typed read (F30 #3); a boolean served for a string flag is a TYPE_MISMATCH"
-"Sources/Intempt/Flags.swift|if notFound { forget(id) }|if false { forget(id) }|a deleted flag (404) must not come back from the cache during a later outage"
+"Sources/Intempt/Flags.swift|guard let answer else {|guard let answer, false else {|a served flag must not be reported as not found, and a missing one must be forgotten so a later outage cannot bring it back"
 "Sources/Intempt/Flags.swift|[.timeout, .network, .server, .parse]|[.timeout, .network, .server, .parse, .auth]|a misconfigured key (401/403) is not an outage; serving the last-known value hides it"
 "Sources/Intempt/Flags.swift|guard stream.connected else { return nil }|guard true else { return nil }|an answer is served from memory only while the stream is connected; without it nothing reports a change or a kill"
 "Sources/Intempt/Flags.swift|if entry.started < connectedAt|if entry.started < Date.distantPast|an answer from before the current connection may have missed a change while the stream was down"

@@ -7,6 +7,9 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
 
 ## The rules that come from the contract
 
+- **Superseded 2026-12-06 (plan.md Decisions 6 Dec items 17, 22, 30):** a flag read now goes to
+  `POST /v1/choose` and is taken from the `flags` object of the answer; exposure is sent on read
+  through `POST /v1/expose`. The next bullet is the pre-6-Dec rule, kept as history.
 - **Flags are read by KEY; experiments and personalizations by `choose()` (D13, D20).** A flag read
   goes to `/flags/evaluate` (or `/flags/all`) and never to choose-api, which stops serving flags
   once audience-service `feature/feature-flag` ships. `choose()` is the only caller of choose-api.
@@ -33,7 +36,12 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
 
 ## Credentials
 
-**What this SDK does today.** Every request, `choose-api` included, sends
+**Changed 2026-12-06 (plan.md Decisions 6 Dec items 7, 17):** every request now sends
+`Authorization: Source <token>` plus the bundle id as `X-Intempt-App-Id`, from the 24-character
+short source token passed to `Intempt.initialize(token:)`. The paragraph below describes the Basic
+scheme it replaced.
+
+**What this SDK did before that.** Every request, `choose-api` included, sends
 `Authorization: Basic base64(prefix:secret)` built from whatever key reached `Intempt.initialize`
 (`Sources/Intempt/Network.swift`, `Sources/Intempt/IntemptCredentials.swift`). On a phone that is
 the public source key. There is no second credential, no Bearer path and no per-endpoint key.
