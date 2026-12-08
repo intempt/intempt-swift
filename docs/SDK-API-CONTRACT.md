@@ -345,6 +345,8 @@ method withheld is the one whose entire job is to give one.
 
 #### The surface
 
+**Superseded again 2026-12-06 (Beso, plan.md Decisions 6 Dec items 17, 22, 30): flags are read from the `flags` object of `POST /v1/choose` and exposure goes to `POST /v1/expose`; the `/flags/*` routes in the paragraphs below are history.**
+
 **Superseded transport (SDK-ALIGN, 2026-11-27; rulings D13, D18, D19, D20; rows F32, F15, F30, S11).**
 Flags are read over `/flags/evaluate`, `/flags/all`, `/flags/expose` and `/flags/stream`, never
 over choose-api, and experiments and personalizations move to ONE `choose()`. `variation*` no longer

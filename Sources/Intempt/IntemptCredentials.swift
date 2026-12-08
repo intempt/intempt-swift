@@ -30,7 +30,15 @@ struct IntemptCredentials: Equatable {
     var authorizationHeader: String { "Source " + token }
 
     /// The mobile source type has the gateway check the caller's bundle id.
-    var appId: String? { Bundle.main.bundleIdentifier }
+    var appId: String? { Self.appId(bundleURL: Bundle.main.bundleURL, bundleIdentifier: Bundle.main.bundleIdentifier) }
+
+    static func appId(
+        bundleURL: URL,
+        bundleIdentifier: String?,
+        hostBundleIdentifier: (URL) -> String? = { Bundle(url: $0)?.bundleIdentifier }
+    ) -> String? {
+        bundleIdentifier
+    }
 
     /// Names the credential in logs and cache keys without revealing it: FNV-1a, 32 bits. Not a
     /// security hash; 8 hex characters of a 120-bit secret identify nothing.

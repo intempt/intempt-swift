@@ -175,7 +175,7 @@ intempt.allFlags { values in       // FlagValues
 }
 ```
 
-One `/flags/all` request, which records nothing: the first read of each key from
+One `/v1/choose` request with `exposure: false`, which records nothing: the first read of each key from
 the returned `FlagValues` records that key's exposure, once. `keys` and `count`
 record nothing; `dictionary` records every key.
 

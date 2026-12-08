@@ -7,12 +7,12 @@ to this repo. Where the two disagree, the contract wins and this file is the bug
 
 ## The rules that come from the contract
 
-- **Superseded 2026-12-06 (plan.md Decisions 6 Dec items 17, 22, 30):** a flag read now goes to
-  `POST /v1/choose` and is taken from the `flags` object of the answer; exposure is sent on read
-  through `POST /v1/expose`. The next bullet is the pre-6-Dec rule, kept as history.
-- **Flags are read by KEY; experiments and personalizations by `choose()` (D13, D20).** A flag read
-  goes to `/flags/evaluate` (or `/flags/all`) and never to choose-api, which stops serving flags
-  once audience-service `feature/feature-flag` ships. `choose()` is the only caller of choose-api.
+- **Flags are read from the `flags` object of `POST /v1/choose` (plan.md Decisions 6 Dec items 17,
+  22, 30; D13/D20 superseded).** `variation*` and `allFlags` send one `/v1/choose` with
+  `exposure: false` and read the `flags` map of the answer; `names` limits it to the keys asked
+  for. There is no `/flags/evaluate`, `/flags/all` or stream route in this SDK. Exposure is client
+  side: the SDK queues it on read and sends it in batches to `POST /v1/expose`. `choose()` serves
+  experiments and personalizations from the same route.
 - **`defaultValue` is REQUIRED, everywhere.** It is what a caller receives on a network failure, a
   timeout, an unknown key or a malformed response. An SDK that throws when the service is
   unreachable takes the application down with it, which is the opposite of what a kill switch is for.
@@ -62,12 +62,13 @@ was ruled and change the code in the same commit if the two differ.
 
 ## Reading every flag at once
 
-`allFlags()` is one `/flags/all` request, which records no exposure (F32). The returned
-`FlagValues` records the exposure itself: the first read of each served key sends `/flags/expose`
-once for that map. `keys` and `count` read no value and record nothing; `dictionary` records every
-served key, so use it only where every value is shown. `snapshot()` and `peek(_:)` record NO
-exposure; they exist for a bridge (React Native) that copies the values out and then calls
-`expose(_:)` for each key it actually uses, which shares the once-per-map bookkeeping with a read.
+`allFlags()` is one `/v1/choose` request with `exposure: false`, which records no exposure (F32).
+The returned `FlagValues` records the exposure itself: the first read of each served key queues one
+exposure for `/v1/expose`, once for that map. `keys` and `count` read no value and record nothing;
+`dictionary` records every served key, so use it only where every value is shown. `snapshot()` and
+`peek(_:)` record NO exposure; they exist for a bridge (React Native) that copies the values out and
+then calls `expose(_:)` for each key it actually uses, which shares the once-per-map bookkeeping
+with a read.
 
 ## Swift specifics
 

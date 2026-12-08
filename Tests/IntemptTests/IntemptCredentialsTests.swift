@@ -63,4 +63,32 @@ final class IntemptCredentialsTests: XCTestCase {
         XCTAssertEqual(
             try IntemptCredentials(token: Self.token).appId, Bundle.main.bundleIdentifier)
     }
+
+    func testAnExtensionSendsItsHostAppsBundleIdentifierNotItsOwn() {
+        let appex = URL(fileURLWithPath: "/Apps/Shop.app/PlugIns/Notify.appex")
+        var asked: URL?
+        let id = IntemptCredentials.appId(
+            bundleURL: appex, bundleIdentifier: "com.example.shop.notify",
+            hostBundleIdentifier: { asked = $0; return "com.example.shop" })
+        XCTAssertEqual(id, "com.example.shop")
+        XCTAssertEqual(asked?.path, "/Apps/Shop.app")
+    }
+
+    func testAnExtensionWhoseHostCannotBeReadFallsBackToItsOwnIdentifier() {
+        let appex = URL(fileURLWithPath: "/Apps/Shop.app/PlugIns/Notify.appex")
+        XCTAssertEqual(
+            IntemptCredentials.appId(
+                bundleURL: appex, bundleIdentifier: "com.example.shop.notify",
+                hostBundleIdentifier: { _ in nil }),
+            "com.example.shop.notify")
+    }
+
+    func testAnAppKeepsItsOwnBundleIdentifier() {
+        let app = URL(fileURLWithPath: "/Apps/Shop.app")
+        XCTAssertEqual(
+            IntemptCredentials.appId(
+                bundleURL: app, bundleIdentifier: "com.example.shop",
+                hostBundleIdentifier: { _ in "wrong" }),
+            "com.example.shop")
+    }
 }
