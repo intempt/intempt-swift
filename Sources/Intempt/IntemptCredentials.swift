@@ -30,14 +30,23 @@ struct IntemptCredentials: Equatable {
     var authorizationHeader: String { "Source " + token }
 
     /// The mobile source type has the gateway check the caller's bundle id.
-    var appId: String? { Self.appId(bundleURL: Bundle.main.bundleURL, bundleIdentifier: Bundle.main.bundleIdentifier) }
+    var appId: String? {
+        Self.appId(
+            bundleURL: Bundle.main.bundleURL, bundleIdentifier: Bundle.main.bundleIdentifier)
+    }
 
+    /// An app extension (notification service, share) runs with its own bundle id, which no source
+    /// lists in `appIds`; the host app's is the one the gateway knows. The host is the `.app` two
+    /// levels above `Host.app/PlugIns/Ext.appex`, and its id falls back to the extension's own when
+    /// it cannot be read, rather than sending nothing.
     static func appId(
         bundleURL: URL,
         bundleIdentifier: String?,
         hostBundleIdentifier: (URL) -> String? = { Bundle(url: $0)?.bundleIdentifier }
     ) -> String? {
-        bundleIdentifier
+        guard bundleURL.pathExtension == "appex" else { return bundleIdentifier }
+        let host = bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        return hostBundleIdentifier(host) ?? bundleIdentifier
     }
 
     /// Names the credential in logs and cache keys without revealing it: FNV-1a, 32 bits. Not a
