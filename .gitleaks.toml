@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+# The scan reads full history and cannot be rewritten (no force-push), so commit 4a085a6
+# keeps reporting the 1.0.0 test fixture token as generic-api-key. It is a counting string
+# that never authenticated anything. Exact value only, not a path or rule allowlist, so a
+# real token pasted into a test still trips the scan.
+[[allowlists]]
+description = "fake source token used as a test fixture"
+regexTarget = "match"
+regexes = ['''0123456789abcdefghjkmnpq''']

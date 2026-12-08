@@ -116,6 +116,9 @@ jobs:
   demo:
     name: demo app + UI tests
     runs-on: macos-15
+    timeout-minutes: 30
+    # Not in all-green: the simulator run hung ~59 min on 2026-12-08 and INTEMPT_SOURCE_TOKEN is not set
+    # in this repo, so its live and UI tests skip anyway. Re-add to needs once the secret exists.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -315,7 +318,7 @@ jobs:
   all-green:
     name: all-green
     runs-on: intempt-ubuntu-github-runner
-    needs: [test, compile-matrix, demo, lint, license, podspec, mutation, perf]
+    needs: [test, compile-matrix, lint, license, podspec, mutation, perf]
     if: always()
     steps:
       # Branch protection points at this single job, so adding a job above
