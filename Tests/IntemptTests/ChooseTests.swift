@@ -8,14 +8,17 @@ final class ChooseTests: XCTestCase {
     private var bodies: [[String: Any]] = []
     private var reply: FlagReply = .answered(Data(#"{"choices":[]}"#.utf8))
 
-    private func makeChoose(sourceId: String = "s") -> Choose {
+    private var exposed: [(who: ExposureQueue.Who, item: ExposureQueue.Item)] = []
+
+    private func makeChoose() -> Choose {
         Choose(
             deps: Choose.Deps(
-                sourceId: sourceId, device: "mobile",
+                device: "mobile",
                 post: { [unowned self] body, done in
                     self.bodies.append(body)
                     done(self.reply)
-                }))
+                },
+                expose: { [unowned self] who, item in self.exposed.append((who, item)) }))
     }
 
     private func choose(
@@ -43,8 +46,8 @@ final class ChooseTests: XCTestCase {
         let identification = body?["identification"] as? [String: Any]
         XCTAssertEqual(identification?["userId"] as? String, "u-1")
         XCTAssertEqual(identification?["profileId"] as? String, "p-1")
-        XCTAssertEqual(identification?["sourceId"] as? String, "s")
-        XCTAssertNil(body?["exposure"], "absent is the service's record default")
+        XCTAssertNil(identification?["sourceId"], "the source is the token, not a body field")
+        XCTAssertEqual(body?["exposure"] as? Bool, false, "exposure goes to /v1/expose")
     }
 
     func testOmittedNamesAndGroupsAreNotSentAsEmptyLists() {
@@ -74,6 +77,23 @@ final class ChooseTests: XCTestCase {
             ])
     }
 
+    func testAReturnedChoiceWithAVariantIsExposedAndOneWithoutIsNot() {
+        reply = .answered(
+            Data(
+                #"{"choices":[{"name":"hero","experienceId":7,"variantId":9},{"name":"bare"}]}"#.utf8))
+        _ = choose()
+        XCTAssertEqual(
+            exposed.map(\.item), [.experience(experienceId: 7, variantId: 9, variantKey: nil)])
+        XCTAssertEqual(exposed.first?.who.sessionId, "se-1")
+        XCTAssertEqual(exposed.first?.who.userId, "u-1")
+    }
+
+    func testDisableExposureQueuesNoExposure() {
+        reply = .answered(Data(#"{"choices":[{"name":"hero","experienceId":7,"variantId":9}]}"#.utf8))
+        _ = choose(disableExposure: true)
+        XCTAssertTrue(exposed.isEmpty)
+    }
+
     func testAFailedRequestIsNoChoices() {
         for failure: FlagReply in [
             .failed(.server, status: 500), .failed(.auth, status: 401), .failed(.network, status: nil),
@@ -89,12 +109,16 @@ final class ChooseTests: XCTestCase {
         XCTAssertEqual(choose(names: [""]), [])
         XCTAssertEqual(choose(groups: ["a.b"]), [])
         XCTAssertEqual(choose(context: FlagContext()), [])
-        XCTAssertEqual(choose(makeChoose(sourceId: ""), context: FlagContext(profileId: "p-1")), [])
         XCTAssertTrue(bodies.isEmpty)
     }
 
     func testAUserIdAloneIsEnoughIdentity() {
-        _ = choose(makeChoose(sourceId: ""), context: FlagContext(userId: "u-1"))
+        _ = choose(context: FlagContext(userId: "u-1"))
+        XCTAssertEqual(bodies.count, 1)
+    }
+
+    func testAProfileIdAloneIsEnoughIdentity() {
+        _ = choose(context: FlagContext(profileId: "p-1"))
         XCTAssertEqual(bodies.count, 1)
     }
 }

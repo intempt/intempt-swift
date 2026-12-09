@@ -95,15 +95,6 @@ final class MockSession: URLSessionProtocol {
         }
     }
 
-    private var _streamRequests: [URLRequest] = []
-    var streamRequests: [URLRequest] { lock.withLock { _streamRequests } }
-
-    /// Records the stream and never opens it: no test reaches a real server through it.
-    func openStream(_ request: URLRequest, handlers: StreamHandlers) -> StreamHandle {
-        lock.withLock { _streamRequests.append(request) }
-        return StreamHandle {}
-    }
-
     /// Releases every held completion.
     func releaseDeferred() {
         let held: [() -> Void] = lock.withLock {

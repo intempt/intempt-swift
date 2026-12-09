@@ -49,7 +49,7 @@ final class PushWebhookTests: IntemptTestCase {
     private func sender(_ session: MockSession) -> PushWebhookSender {
         PushWebhookSender(
             network: Network(session: session),
-            credentials: try! IntemptCredentials(apiKey: "pfx.secret"))
+            credentials: try! IntemptCredentials(token: "0123456789abcdefghjkmnpq"))
     }
 
     // MARK: - Endpoint
@@ -68,10 +68,10 @@ final class PushWebhookTests: IntemptTestCase {
     /// The versioned routes must not have moved while the webhook was added.
     func testIngestionRoutesKeepTheirVersionSegment() {
         XCTAssertEqual(
-            Endpoint.consents(org: "acme", project: "web").url()?.absoluteString,
-            "https://api.intempt.com/v1/acme/projects/web/consents/data")
+            Endpoint.consents.url()?.absoluteString,
+            "https://api.intempt.com/v1/consents/data")
         XCTAssertEqual(Endpoint.pushNotificationWebhook.versionPrefix, "")
-        XCTAssertEqual(Endpoint.consents(org: "a", project: "b").versionPrefix, "/v1")
+        XCTAssertEqual(Endpoint.consents.versionPrefix, "/v1")
     }
 
     // MARK: - Metadata parsing
@@ -258,7 +258,7 @@ final class PushWebhookTests: IntemptTestCase {
 
     // MARK: - Transport
 
-    func testReportPostsToTheWebhookWithBasicAuth() throws {
+    func testReportPostsToTheWebhookWithTheSourceToken() throws {
         let session = MockSession(replies: [.ok()])
         XCTAssertTrue(sender(session).report(.opened, userInfo: apnsPayload()))
 
@@ -270,7 +270,7 @@ final class PushWebhookTests: IntemptTestCase {
             "https://api.intempt.com/webhooks/events/push-notification")
         XCTAssertEqual(
             request.value(forHTTPHeaderField: "Authorization"),
-            "Basic " + Data("pfx:secret".utf8).base64EncodedString())
+            "Source 0123456789abcdefghjkmnpq")
         XCTAssertEqual(session.bodies[0]["status"] as? String, "opened")
         XCTAssertEqual(session.bodies[0]["orgId"] as? String, "1")
     }
@@ -455,7 +455,7 @@ final class PushWebhookTests: IntemptTestCase {
     ) -> PushWebhookSender {
         PushWebhookSender(
             network: Network(session: session),
-            credentials: try! IntemptCredentials(apiKey: "pfx.secret"),
+            credentials: try! IntemptCredentials(token: "0123456789abcdefghjkmnpq"),
             scheduler: { delay, work in
                 delays(delay)
                 work()
@@ -526,7 +526,7 @@ final class PushWebhookTests: IntemptTestCase {
         var resume: (() -> Void)?
         let sender = PushWebhookSender(
             network: Network(session: session),
-            credentials: try IntemptCredentials(apiKey: "pfx.secret"),
+            credentials: try IntemptCredentials(token: "0123456789abcdefghjkmnpq"),
             scheduler: { _, work in resume = work })
         sender.isPermitted = { [weak instance] in instance?.hasOptedOut() == false }
 

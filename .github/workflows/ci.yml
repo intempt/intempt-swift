@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main, staging]
+  workflow_dispatch:
+  schedule:
+    - cron: '0 5 * * 1'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -45,10 +48,7 @@ jobs:
       # without secrets still gets a green suite.
       - name: Test
         env:
-          INTEMPT_API_KEY: ${{ secrets.INTEMPT_API_KEY }}
-          INTEMPT_ORG_ID: ${{ secrets.INTEMPT_ORG_ID }}
-          INTEMPT_PROJECT_ID: ${{ secrets.INTEMPT_PROJECT_ID }}
-          INTEMPT_SOURCE_ID: ${{ secrets.INTEMPT_SOURCE_ID }}
+          INTEMPT_SOURCE_TOKEN: ${{ secrets.INTEMPT_SOURCE_TOKEN }}
         run: |
           set -o pipefail
           swift test --parallel --enable-code-coverage 2>&1 | tee swift-test.log
@@ -118,7 +118,11 @@ jobs:
 
   demo:
     name: demo app + UI tests
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: macos-15
+    timeout-minutes: 30
+    # Manual/weekly only, never on a PR: the simulator run hung ~59 min on 2026-12-08 and INTEMPT_SOURCE_TOKEN is not set
+    # in this repo, so its live and UI tests skip anyway. Re-add to needs once the secret exists.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -149,10 +153,7 @@ jobs:
       # the background-task assertion and APNs formatting on a real simulator.
       - name: Build and test demo
         env:
-          INTEMPT_API_KEY: ${{ secrets.INTEMPT_API_KEY }}
-          INTEMPT_ORG_ID: ${{ secrets.INTEMPT_ORG_ID }}
-          INTEMPT_PROJECT_ID: ${{ secrets.INTEMPT_PROJECT_ID }}
-          INTEMPT_SOURCE_ID: ${{ secrets.INTEMPT_SOURCE_ID }}
+          INTEMPT_SOURCE_TOKEN: ${{ secrets.INTEMPT_SOURCE_TOKEN }}
         run: |
           set -o pipefail
           xcodebuild test \
@@ -178,10 +179,7 @@ jobs:
       # entirely, so swapping the two names passed every test.
       - name: Plant defects and require the suite to catch them
         env:
-          INTEMPT_API_KEY: ${{ secrets.INTEMPT_API_KEY }}
-          INTEMPT_ORG_ID: ${{ secrets.INTEMPT_ORG_ID }}
-          INTEMPT_PROJECT_ID: ${{ secrets.INTEMPT_PROJECT_ID }}
-          INTEMPT_SOURCE_ID: ${{ secrets.INTEMPT_SOURCE_ID }}
+          INTEMPT_SOURCE_TOKEN: ${{ secrets.INTEMPT_SOURCE_TOKEN }}
         run: ./scripts/mutation-test.sh
 
   perf:
@@ -324,7 +322,7 @@ jobs:
   all-green:
     name: all-green
     runs-on: intempt-ubuntu-github-runner
-    needs: [test, compile-matrix, demo, lint, license, podspec, mutation, perf]
+    needs: [test, compile-matrix, lint, license, podspec, mutation, perf]
     if: always()
     steps:
       # Branch protection points at this single job, so adding a job above

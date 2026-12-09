@@ -44,12 +44,10 @@ final class LiveMethodCoverageTests: IntemptTestCase {
                 + failed.map(\.method).joined(separator: ", "))
     }
 
-    private func credentials() throws -> (
-        apiKey: String, orgId: String, projectId: String, sourceId: String
-    ) {
+    private func credentials() throws -> (token: String, _: Void) {
         let environment = ProcessInfo.processInfo.environment
         var values: [String: String] = [:]
-        let keys = ["INTEMPT_API_KEY", "INTEMPT_ORG_ID", "INTEMPT_PROJECT_ID", "INTEMPT_SOURCE_ID"]
+        let keys = ["INTEMPT_SOURCE_TOKEN"]
         for key in keys where !(environment[key] ?? "").isEmpty {
             values[key] = environment[key]
         }
@@ -78,19 +76,15 @@ final class LiveMethodCoverageTests: IntemptTestCase {
         guard values.count == keys.count else {
             throw XCTSkip("no Intempt credentials — set INTEMPT_* or provide .env.local")
         }
-        return (
-            values["INTEMPT_API_KEY"]!, values["INTEMPT_ORG_ID"]!,
-            values["INTEMPT_PROJECT_ID"]!, values["INTEMPT_SOURCE_ID"]!
-        )
+        return (values["INTEMPT_SOURCE_TOKEN"]!, ())
     }
 
     /// Every public entry point, against the live project, in one pass.
     func testEveryPublicMethodAgainstTheLiveProject() throws {
         let c = try credentials()
-        print("\n  org=\(c.orgId) project=\(c.projectId) source=\(c.sourceId)")
 
         let intempt = try IntemptInstance.makeForTesting(
-            apiKey: c.apiKey, orgId: c.orgId, projectId: c.projectId, sourceId: c.sourceId,
+            token: c.token,
             store: defaults, databaseDirectory: tempDir,
             automaticEvents: AutomaticEventOptions(sessions: false))
 

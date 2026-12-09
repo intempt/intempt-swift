@@ -17,7 +17,7 @@ final class GoldenWireTests: XCTestCase {
     // previous fixture began "pk_live_", which is the prefix a live Stripe-style
     // credential uses, so the secret scanner matched it as generic-api-key —
     // correctly, on its face. A fixture only has to satisfy prefix.secret.
-    private let creds = try! IntemptCredentials(apiKey: "examplePrefix.exampleSecret")
+    private let creds = try! IntemptCredentials(token: "0123456789abcdefghjkmnpq")
 
     /// Deterministic identity so the fixture is stable.
     private let env = EventEnvelope(
@@ -36,14 +36,14 @@ final class GoldenWireTests: XCTestCase {
 
         let body = TrackEnvelope.wrap(models: [model])
         let request = try Network().makeRequest(
-            endpoint: .track(org: "acme", project: "ecommerce", sourceId: "77", useIPForGeolocation: true),
+            endpoint: .track(useIPForGeolocation: true),
             credentials: creds,
             body: body)
 
         // --- URL ---------------------------------------------------------
         XCTAssertEqual(
             request.url?.absoluteString,
-            "https://api.intempt.com/v1/acme/projects/ecommerce/sources/77/track?ip=1",
+            "https://api.intempt.com/v1/track?ip=1",
             "URL must match intemptjs autoTracker.transport.ts — both SDKs now carry ?ip=, "
                 + "which states whether the platform may derive location from the request address")
 
@@ -52,11 +52,8 @@ final class GoldenWireTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
         XCTAssertEqual(
             request.value(forHTTPHeaderField: "Authorization"),
-            // base64("examplePrefix:exampleSecret"). Computed independently of
-            // the code under test, so it still checks the encoding rather than
-            // agreeing with whatever the SDK produced.
-            "Basic ZXhhbXBsZVByZWZpeDpleGFtcGxlU2VjcmV0",
-            "Basic base64(prefix:secret), matching intemptjs")
+            "Source 0123456789abcdefghjkmnpq",
+            "the short source token rides as `Authorization: Source <token>`")
 
         // --- Body --------------------------------------------------------
         let decoded =
@@ -99,18 +96,18 @@ final class GoldenWireTests: XCTestCase {
     /// Consent takes a different endpoint and is NOT wrapped in the envelope.
     func testConsentRequestIsSeparateAndUnbatched() throws {
         let model = ConsentModel(
-            action: .reject, profileId: "pr_FIXED-PROFILE", sourceId: "77",
+            action: .reject, profileId: "pr_FIXED-PROFILE",
             source: "ios", validUntil: 1_800_000_000,
             email: "a@b.com", message: nil, category: "marketing")
 
         let request = try Network().makeRequest(
-            endpoint: .consents(org: "acme", project: "ecommerce"),
+            endpoint: .consents,
             credentials: creds,
             body: model.toPayload())
 
         XCTAssertEqual(
             request.url?.absoluteString,
-            "https://api.intempt.com/v1/acme/projects/ecommerce/consents/data")
+            "https://api.intempt.com/v1/consents/data")
 
         let decoded =
             try XCTUnwrap(
@@ -119,7 +116,7 @@ final class GoldenWireTests: XCTestCase {
         XCTAssertNil(decoded["track"], "consent must NOT be wrapped in the track envelope")
         XCTAssertEqual(
             Set(decoded.keys),
-            ["action", "profileId", "sourceId", "source", "validUntil", "email", "category"])
+            ["action", "profileId", "source", "validUntil", "email", "category"])
         XCTAssertEqual(decoded["action"] as? String, "reject")
         XCTAssertEqual(decoded["source"] as? String, "ios")
     }
@@ -138,7 +135,7 @@ final class GoldenWireTests: XCTestCase {
         ]
 
         let request = try Network().makeRequest(
-            endpoint: .track(org: "acme", project: "ecommerce", sourceId: "77", useIPForGeolocation: true),
+            endpoint: .track(useIPForGeolocation: true),
             credentials: creds,
             body: TrackEnvelope.wrap(models: models))
 
@@ -177,7 +174,7 @@ final class GoldenWireTests: XCTestCase {
             ])
 
         let request = try Network().makeRequest(
-            endpoint: .track(org: "acme", project: "ecommerce", sourceId: "77", useIPForGeolocation: true),
+            endpoint: .track(useIPForGeolocation: true),
             credentials: creds,
             body: TrackEnvelope.wrap(models: [model]))
 
@@ -215,7 +212,7 @@ final class GoldenWireTests: XCTestCase {
         let entry = try XCTUnwrap(JSONHandler.deserializeData(rows[0].data) as? [String: Any])
 
         let request = try Network().makeRequest(
-            endpoint: .track(org: "acme", project: "ecommerce", sourceId: "77", useIPForGeolocation: true),
+            endpoint: .track(useIPForGeolocation: true),
             credentials: creds,
             body: TrackEnvelope.wrap([entry]))
 

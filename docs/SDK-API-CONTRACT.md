@@ -141,11 +141,12 @@ Android's deliberate removal was right and drafting from Swift had quietly overr
 ## Initialisation
 
 ```
-initialize(apiKey, orgId, projectId, sourceId, instanceName = "default",
+initialize(token, instanceName = "default",
            useIPAddressForGeolocation = true) -> Instance
 ```
 
-Throws on a malformed API key (not `prefix.secret`) and on any blank identifier.
+Throws `malformedSourceToken` when the token is not 24 lowercase Crockford base32 characters
+(plan.md Decisions 6 Dec items 7, 17: the short source token replaces apiKey/orgId/projectId/sourceId).
 
 `useIPAddressForGeolocation` decides whether Intempt derives country, region and city
 from the address the request arrives on. It defaults to **on**, matching what ingestion
@@ -344,6 +345,8 @@ method withheld is the one whose entire job is to give one.
 
 #### The surface
 
+**Superseded again 2026-12-06 (Beso, plan.md Decisions 6 Dec items 17, 22, 30): flags are read from the `flags` object of `POST /v1/choose` and exposure goes to `POST /v1/expose`; the `/flags/*` routes in the paragraphs below are history.**
+
 **Superseded transport (SDK-ALIGN, 2026-11-27; rulings D13, D18, D19, D20; rows F32, F15, F30, S11).**
 Flags are read over `/flags/evaluate`, `/flags/all`, `/flags/expose` and `/flags/stream`, never
 over choose-api, and experiments and personalizations move to ONE `choose()`. `variation*` no longer
@@ -384,7 +387,7 @@ connected, drop a changed key at once, and serve the last-known value (24 h) on 
 
 Reasons: the server's `targeted`, `not_targeted`, `not_in_rollout`, `off`, `killed`,
 `not_client_side`, passed through; SDK-local `cached` and `error`. Error codes: `FLAG_NOT_FOUND`
-(invalid key, or 404), `TYPE_MISMATCH`, `TARGETING_KEY_MISSING`, `GENERAL`. No flag call throws.
+(a key the answer does not contain; a 404 on the choose route is `GENERAL`, since it means the source, not the flag, is unknown), `TYPE_MISMATCH`, `TARGETING_KEY_MISSING`, `GENERAL`. No flag call throws.
 
 The rules below are kept for the record; where they name choose-api for a flag read, the
 paragraph above replaces them.

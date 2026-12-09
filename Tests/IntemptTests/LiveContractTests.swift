@@ -13,17 +13,14 @@ import XCTest
 /// SKIPPED unless credentials are present, so a fork with no access still gets
 /// a green suite. Provide them in `.env.local` (gitignored) or the environment:
 ///
-///     INTEMPT_ORG_ID, INTEMPT_PROJECT_ID, INTEMPT_SOURCE_ID, INTEMPT_API_KEY
+///     INTEMPT_SOURCE_TOKEN (the 24-character short source token)
 ///
 /// These tests write real events to whatever project the credentials name.
 /// Point them at a disposable one.
 final class LiveContractTests: IntemptTestCase {
 
     private struct Credentials {
-        let apiKey: String
-        let orgId: String
-        let projectId: String
-        let sourceId: String
+        let token: String
     }
 
     /// Reads the environment first, then `.env.local` at the repo root.
@@ -31,7 +28,7 @@ final class LiveContractTests: IntemptTestCase {
         var values: [String: String] = [:]
 
         let keys = [
-            "INTEMPT_API_KEY", "INTEMPT_ORG_ID", "INTEMPT_PROJECT_ID", "INTEMPT_SOURCE_ID",
+            "INTEMPT_SOURCE_TOKEN"
         ]
         for key in keys {
             if let value = ProcessInfo.processInfo.environment[key], !value.isEmpty {
@@ -54,11 +51,7 @@ final class LiveContractTests: IntemptTestCase {
         }
 
         guard values.count == keys.count else { return nil }
-        return Credentials(
-            apiKey: values["INTEMPT_API_KEY"]!,
-            orgId: values["INTEMPT_ORG_ID"]!,
-            projectId: values["INTEMPT_PROJECT_ID"]!,
-            sourceId: values["INTEMPT_SOURCE_ID"]!)
+        return Credentials(token: values["INTEMPT_SOURCE_TOKEN"]!)
     }
 
     /// Walks up from this file to find `.env.local`. `#filePath` rather than a
@@ -88,10 +81,7 @@ final class LiveContractTests: IntemptTestCase {
         automaticEvents: AutomaticEventOptions = AutomaticEventOptions(sessions: false)
     ) throws -> IntemptInstance {
         try IntemptInstance.makeForTesting(
-            apiKey: credentials.apiKey,
-            orgId: credentials.orgId,
-            projectId: credentials.projectId,
-            sourceId: credentials.sourceId,
+            token: credentials.token,
             store: defaults,
             databaseDirectory: tempDir,
             automaticEvents: automaticEvents)
@@ -203,10 +193,7 @@ final class LiveContractTests: IntemptTestCase {
     func testBadCredentialsDropTheBatchAndReportIt() throws {
         let credentials = try requireCredentials()
         let instance = try IntemptInstance.makeForTesting(
-            apiKey: "\(credentials.apiKey.split(separator: ".")[0]).definitelyWrongSecret",
-            orgId: credentials.orgId,
-            projectId: credentials.projectId,
-            sourceId: credentials.sourceId,
+            token: "zzzzzzzzzzzzzzzzzzzzzzzz",
             store: defaults,
             databaseDirectory: tempDir)
 
@@ -283,13 +270,11 @@ final class LiveContractTests: IntemptTestCase {
     /// the incompatibility here rather than in production.
     func testGzipIsStillRejectedByTheEndpoint() throws {
         let credentials = try requireCredentials()
-        let endpoint = Endpoint.track(
-            org: credentials.orgId, project: credentials.projectId,
-            sourceId: credentials.sourceId, useIPForGeolocation: true)
+        let endpoint = Endpoint.track(useIPForGeolocation: true)
 
         var request = try Network().makeRequest(
             endpoint: endpoint,
-            credentials: try IntemptCredentials(apiKey: credentials.apiKey),
+            credentials: try IntemptCredentials(token: credentials.token),
             body: TrackEnvelope.wrap([
                 [
                     "name": "Gzip Probe", "type": "track",
@@ -320,10 +305,8 @@ final class LiveContractTests: IntemptTestCase {
     func testTrackReturns201NotJust200() throws {
         let credentials = try requireCredentials()
         let request = try Network().makeRequest(
-            endpoint: .track(
-                org: credentials.orgId, project: credentials.projectId,
-                sourceId: credentials.sourceId, useIPForGeolocation: true),
-            credentials: try IntemptCredentials(apiKey: credentials.apiKey),
+            endpoint: .track(useIPForGeolocation: true),
+            credentials: try IntemptCredentials(token: credentials.token),
             body: TrackEnvelope.wrap([
                 [
                     "name": "Status Probe", "type": "track",
