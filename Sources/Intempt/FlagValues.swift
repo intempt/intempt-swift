@@ -2,9 +2,9 @@ import Foundation
 
 /// What `allFlags` returns: every flag served to this person, key to value.
 ///
-/// `/flags/all` records no exposure (F32 hybrid exposure): counting the prefetch would mark every
+/// The `/v1/choose` read behind it records no exposure (F32 hybrid exposure): counting the prefetch would mark every
 /// screen load as exposed and dilute the experiment. Instead the FIRST read of each served key
-/// through `subscript` or `dictionary` sends `/flags/expose` once for this map. `keys`, `count`
+/// through `subscript` or `dictionary` queues one `/v1/expose` exposure for this map. `keys`, `count`
 /// and `isEmpty` read nothing and expose nothing. A reference type because the exposure is state
 /// the map carries; a plain dictionary cannot notice being read.
 ///

@@ -182,7 +182,6 @@ public enum ConsentAction: String, CaseIterable, Sendable {
 struct ConsentModel {
     let action: ConsentAction
     let profileId: String
-    let sourceId: String
     /// Platform identifier. intemptjs hardcodes "web"; native reports the
     /// actual platform.
     let source: String
@@ -209,7 +208,6 @@ struct ConsentModel {
         var payload: [String: Any] = [
             "action": action.rawValue,
             "profileId": profileId,
-            "sourceId": sourceId,
             "source": source,
             "validUntil": validUntil,
         ]

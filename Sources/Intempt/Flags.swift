@@ -1,15 +1,15 @@
 import Foundation
 
-/// Feature flags over the `/flags/*` routes (F32), the client half of intempt-node's flag
-/// evaluator (`src/flag-evaluator.ts` @ ffc4df6). Experiments and personalizations are NOT read
-/// here: they are `choose()` (`Choose.swift`), the only caller of `/optimization/choose-api` (D20).
+/// Feature flags read from the `flags` map of `POST /v1/choose` (plan.md Decisions 6 Dec item 30),
+/// the client half of intempt-node's flag evaluator (`src/flag-evaluator.ts`). The request always
+/// carries `exposure: false`; the exposure is queued here when app code reads the value.
 ///
-/// F33: this file, `FlagStream.swift` and `FlagValues.swift` import Foundation only. The transport
-/// is injected (`Flags.Deps`), so nothing here reaches tracking, the queue or URLSession.
+/// F33: this file and `FlagValues.swift` import Foundation only. The transport is injected
+/// (`Flags.Deps`), so nothing here reaches tracking, the queue or URLSession.
 ///
 /// Rules carried over from `docs/SDK-API-CONTRACT.md`: `defaultValue` is required and is what the
 /// caller receives on any failure; no flag call throws or traps (S11); evaluation is remote, and the
-/// only local state is the F15 answer cache below.
+/// only local state is the in-memory last-known answer (F15), not a downloaded flag store.
 
 /// Why an evaluation returned the value it did.
 ///
@@ -25,7 +25,7 @@ public enum FlagReason: String, Sendable, Equatable {
     case off
     case killed
     case notClientSide = "not_client_side"
-    /// The read failed and the last-known value (at most 24 h old) was served instead (F15).
+    /// The read failed and the last-known value (at most 24 h old, from this process) was served instead (F15).
     case cached
     case unanswered
     case error
@@ -53,7 +53,7 @@ public enum FlagErrorCode: String, Sendable, Equatable {
 public struct FlagError: Error, Sendable, Equatable {
 
     public enum Kind: String, Sendable, Equatable {
-        /// 401 or 403: the API key or the source is wrong.
+        /// 401 or 403: the source token is wrong.
         case auth
         /// Any other 4xx except 408 and 429, or a request the SDK could not build.
         case badRequest = "bad_request"
@@ -126,15 +126,6 @@ public struct FlagDetail: Sendable, Equatable {
     }
 }
 
-/// Route suffixes under `/v1/{org}/projects/{project}`, as audience-service
-/// `OptimizationChooserRoutes` declares them.
-enum FlagRoute: String, CaseIterable, Sendable {
-    case evaluate = "/flags/evaluate"
-    case all = "/flags/all"
-    case expose = "/flags/expose"
-    case stream = "/flags/stream"
-}
-
 /// What the injected transport hands back: a 2xx body, or the failure already classified.
 enum FlagReply: Equatable {
     case answered(Data?)
@@ -166,10 +157,11 @@ struct FlagAnswer: Equatable, Sendable {
         self.variant = variant
     }
 
-    init?(_ raw: Any) {
+    /// - Parameter key: the entry's name in the `flags` map; an entry does not repeat it.
+    init?(_ raw: Any, key: String? = nil) {
         guard case .object(let o) = JSONValue.from(raw) else { return nil }
         self.init(
-            key: o["key"]?.stringIfString,
+            key: key ?? o["key"]?.stringIfString,
             value: o["value"].flatMap { $0 == .null ? nil : $0 },
             variationId: o["variationId"]?.integer,
             valueType: o["valueType"]?.stringIfString,
@@ -224,30 +216,23 @@ enum FlagValueType: String {
 
 final class Flags {
 
-    /// F15: the last-known value is served when a read fails, for up to 24 h. While the stream is
-    /// connected an answer younger than `freshTTL` is served without asking, because the stream
-    /// drops a changed key at once; without a stream the server is asked on every call.
+    /// F15: the last-known value is served when a read fails, for up to 24 h.
     static let cacheTTL: TimeInterval = 24 * 60 * 60
-    static let freshTTL: TimeInterval = 60
     static let cacheMax = 10_000
     static let warnedMax = 1_000
 
     struct Deps {
-        var sourceId: String
-        /// Sent on evaluate, all and expose alike: `/flags/expose` re-runs the assignment with it,
-        /// so a different value there could disagree with the read it reports.
         var device: String
-        /// Named in the 401/403 log; the secret half never reaches this class.
+        /// Names the credential in the 401/403 log; the token itself never reaches this class.
         var keyPrefix: String
-        var post: (FlagRoute, [String: Any], @escaping (FlagReply) -> Void) -> Void
-        var openStream: (StreamHandlers) -> StreamHandle
-        var schedule: (TimeInterval, @escaping () -> Void) -> Void
+        /// `POST /v1/choose` with the body already identified; always sent with `exposure: false`.
+        var post: ([String: Any], @escaping (FlagReply) -> Void) -> Void
+        var expose: (ExposureQueue.Who, ExposureQueue.Item) -> Void
         var now: () -> Date
         var cacheMax: Int = Flags.cacheMax
     }
 
-    /// The identity the server buckets on: source + profile when both are present, else the user
-    /// (`Identification.hasProfile`). An equality key only: nothing here derives a bucket.
+    /// The identity the answer was read for: profile when present, else the user.
     struct CacheID: Hashable {
         let key: String
         let profile: Bool
@@ -255,40 +240,20 @@ final class Flags {
     }
 
     private struct Entry {
-        let key: String
         let answer: FlagAnswer
         let at: Date
-        /// When the read that produced it began: an answer older than the current connection is
-        /// not fresh.
-        let started: Date
-        /// False when the stream was down, or dropped the key, while the read was in flight.
-        let trusted: Bool
-        /// False for a `/flags/all` read: it recorded no exposure, so it cannot stand in for a read
-        /// that must expose.
-        let exposed: Bool
-    }
-
-    /// Reads in flight, so a drop that lands mid-request keeps its answer from being trusted.
-    private final class PendingRead {
-        let key: String
-        var stale = false
-        init(key: String) { self.key = key }
     }
 
     /// Failures the service may recover from. Not a 400/404 (the request or the flag is wrong, and
-    /// a deleted flag must stop serving) and not a 401/403 (a misconfigured key is not an outage).
+    /// a deleted flag must stop serving) and not a 401/403 (a misconfigured token is not an outage).
     private static let fallbackKinds: Set<FlagError.Kind> = [.timeout, .network, .server, .parse]
 
     private let deps: Deps
     private let lock = NSLock()
     private var cache: [CacheID: Entry] = [:]
-    private var pending: [ObjectIdentifier: PendingRead] = [:]
-    private var connectedAt = Date.distantPast
     private var warned = Set<String>()
     private var authFailureLogged = false
-    private var closed = false
     private var _onFlagError: ((FlagError) -> Void)?
-    private(set) var stream: FlagStream!
 
     /// See `IntemptInstance.onFlagError`.
     var onFlagError: ((FlagError) -> Void)? {
@@ -298,11 +263,6 @@ final class Flags {
 
     init(deps: Deps) {
         self.deps = deps
-        self.stream = FlagStream(
-            open: deps.openStream,
-            schedule: deps.schedule,
-            onChange: { [weak self] keys in self?.drop(keys) },
-            onState: { [weak self] connected in self?.streamState(connected) })
     }
 
     /// The characters the server accepts in a flag key: `FlagEvaluateRequest.key` is
@@ -314,22 +274,10 @@ final class Flags {
         !key.isEmpty && key.unicodeScalars.allSatisfy(allowedKeyCharacters.contains)
     }
 
-    /// Ends the stream for good; later reads ask the server every time.
-    func close() {
-        locked { closed = true }
-        stream.close()
-    }
-
-    /// Ends the connection without ending the client: the next read reconnects. A suspended app
-    /// cannot hold a socket open, and a reconnect loop there only spends battery.
-    func pauseStream() {
-        stream.pause()
-    }
-
     // MARK: Single read
 
-    /// - Parameter disableExposure: read through `/flags/all` with this one key, which records
-    ///   nothing; otherwise `/flags/evaluate`, which records the exposure on the server.
+    /// - Parameter disableExposure: the value is read ahead of showing it, so no exposure is
+    ///   queued. Otherwise the exposure is queued once the answer carries a variation.
     func detail(
         key: String,
         context: FlagContext,
@@ -353,70 +301,47 @@ final class Flags {
                 FlagDetail(value: defaultValue, reason: .error, errorCode: .targetingKeyMissing))
         }
 
-        stream.start()
         let id = cacheID(key, context)
-        if let fresh = fresh(id, exposing: !disableExposure) {
-            return completion(Flags.typed(fresh, defaultValue))
-        }
-
-        let read = PendingRead(key: key)
-        let started = deps.now()
-        let trusted = stream.connected
-        locked { pending[ObjectIdentifier(read)] = read }
-
-        let finish: (FlagAnswer?, FlagError?) -> Void = { [weak self] answer, error in
+        request(context, names: [key], sessionId: sessionId, errorKey: key) { [weak self] flags, error in
             guard let self else {
                 return completion(
                     FlagDetail(value: defaultValue, reason: .error, errorCode: .general))
             }
-            let stale: Bool = self.locked {
-                self.pending[ObjectIdentifier(read)] = nil
-                return read.stale
-            }
             completion(
                 self.settle(
-                    id: id, key: key, answer: answer, error: error, defaultValue: defaultValue,
-                    started: started, trusted: trusted && !stale, exposed: !disableExposure))
-        }
-
-        if disableExposure {
-            requestAll(context, keys: [key], errorKey: key) { answers, error in
-                finish(answers.first { $0.key == key }, error)
-            }
-        } else {
-            evaluate(context, key: key, sessionId: sessionId, completion: finish)
+                    id: id, key: key, answer: flags?[key], error: error, defaultValue: defaultValue,
+                    context: context, sessionId: sessionId, exposing: !disableExposure))
         }
     }
 
     private func settle(
         id: CacheID, key: String, answer: FlagAnswer?, error: FlagError?,
-        defaultValue: JSONValue, started: Date, trusted: Bool, exposed: Bool
+        defaultValue: JSONValue, context: FlagContext, sessionId: String?, exposing: Bool
     ) -> FlagDetail {
         if let error {
             if Flags.fallbackKinds.contains(error.kind), let cached = recall(id) {
                 return Flags.typed(cached, defaultValue, reason: .cached)
             }
-            let notFound = error.status == 404
-            // A deleted flag must not come back from the cache during a later outage.
-            if notFound { forget(id) }
             return FlagDetail(
-                value: defaultValue, reason: .error,
-                errorCode: notFound ? .flagNotFound : .general, error: error)
+                value: defaultValue, reason: .error, errorCode: .general, error: error)
         }
         guard let answer else {
-            // Only a disableExposure read lands here: `/flags/all` leaves an unknown key out where
-            // `/flags/evaluate` would answer 404.
+            // A deleted flag must not come back from the cache during a later outage.
             forget(id)
             return FlagDetail(value: defaultValue, reason: .error, errorCode: .flagNotFound)
         }
-        if answer.value == nil {
+        guard answer.value != nil else {
             // Off, killed or not targeted: forgotten, so an outage cannot serve the old value.
             forget(id)
-        } else {
-            remember(
-                id, key: key, answer: answer, started: started, trusted: trusted, exposed: exposed)
+            return Flags.typed(answer, defaultValue)
         }
-        return Flags.typed(answer, defaultValue)
+        remember(id, answer: answer)
+        let detail = Flags.typed(answer, defaultValue)
+        // A mistyped read returned the default, so the caller never showed the served variation.
+        if exposing, detail.errorCode != .typeMismatch, let variationId = answer.variationId {
+            deps.expose(who(context, sessionId), .flag(key: key, variationId: variationId))
+        }
+        return detail
     }
 
     /// The detail for an answered (or cached) flag, with the F30 type check against the default.
@@ -440,113 +365,84 @@ final class Flags {
 
     // MARK: Prefetch
 
-    /// Every flag served to this person. `/flags/all` records nothing (F32 hybrid exposure), so the
-    /// returned `FlagValues` reports the exposure itself on the first read of each served key.
+    /// Every flag served to this person. The read records nothing, so the returned `FlagValues`
+    /// queues the exposure itself on the first read of each served key.
     func all(context: FlagContext, sessionId: String?, completion: @escaping (FlagValues) -> Void) {
         guard answerable(context, key: nil) else { return completion(FlagValues.empty) }
-        requestAll(context, keys: nil, errorKey: nil) { [weak self] answers, _ in
+        request(context, names: nil, sessionId: sessionId, errorKey: nil) { [weak self] flags, _ in
             var values: [String: JSONValue] = [:]
             var served: [String: Int] = [:]
-            for answer in answers {
-                guard let key = answer.key, !key.isEmpty, let value = answer.value else { continue }
+            for (key, answer) in flags ?? [:] {
+                guard !key.isEmpty, let value = answer.value else { continue }
                 values[key] = value
-                // /flags/expose requires a variationId; without one there is nothing to record.
+                // An exposure names a variation; without one there is nothing to record.
                 if let variationId = answer.variationId { served[key] = variationId }
             }
-            let request = self?.identified(context) ?? [:]
+            let who = self?.who(context, sessionId)
             completion(
                 FlagValues(values: values, served: served) { [weak self] key, variationId in
-                    self?.expose(request, key: key, variationId: variationId, sessionId: sessionId)
+                    guard let who else { return }
+                    self?.deps.expose(who, .flag(key: key, variationId: variationId))
                 })
         }
     }
 
-    /// Fire-and-forget: the read has already been answered, so a lost exposure costs one data
-    /// point and never a value or a wait. Not an `onFlagError`: no read failed.
-    private func expose(
-        _ request: [String: Any], key: String, variationId: Int, sessionId: String?
+    // MARK: Request
+
+    /// One `POST /v1/choose`, always `exposure: false`. `names` limits the answer to those keys;
+    /// nil asks for every flag.
+    private func request(
+        _ context: FlagContext, names: [String]?, sessionId: String?, errorKey: String?,
+        completion: @escaping ([String: FlagAnswer]?, FlagError?) -> Void
     ) {
-        guard !locked({ closed }) else { return }
-        var body = request
-        body["key"] = key
-        body["variationId"] = variationId
-        if let sessionId, !sessionId.isEmpty { body["sessionId"] = sessionId }
-        deps.post(.expose, body) { [weak self] reply in
-            guard case .failed(let kind, let status) = reply else { return }
-            self?.warnOnce(
-                "expose:\(kind.rawValue)",
-                "flag exposure for \"\(key)\" was not recorded (\(kind.rawValue)"
-                    + "\(status.map { " \($0)" } ?? "")); further \(kind.rawValue) failures are not logged")
-        }
-    }
-
-    // MARK: Requests
-
-    private func evaluate(
-        _ context: FlagContext, key: String, sessionId: String?,
-        completion: @escaping (FlagAnswer?, FlagError?) -> Void
-    ) {
-        var body = identified(context)
-        body["key"] = key
-        if let sessionId, !sessionId.isEmpty { body["sessionId"] = sessionId }
-        deps.post(.evaluate, body) { [weak self] reply in
-            guard let self else { return completion(nil, nil) }
-            switch reply {
-            case .failed(let kind, let status):
-                completion(nil, self.failed(FlagError(key: key, kind: kind, status: status)))
-            case .answered(let data):
-                guard let answer = Flags.json(data).flatMap(FlagAnswer.init) else {
-                    return completion(nil, self.failed(FlagError(key: key, kind: .parse, status: nil)))
-                }
-                completion(answer, nil)
-            }
-        }
-    }
-
-    private func requestAll(
-        _ context: FlagContext, keys: [String]?, errorKey: String?,
-        completion: @escaping ([FlagAnswer], FlagError?) -> Void
-    ) {
-        var body = identified(context)
-        if let keys { body["keys"] = keys }
-        deps.post(.all, body) { [weak self] reply in
-            guard let self else { return completion([], nil) }
-            switch reply {
-            case .failed(let kind, let status):
-                completion([], self.failed(FlagError(key: errorKey, kind: kind, status: status)))
-            case .answered(let data):
-                guard
-                    let object = Flags.json(data) as? [String: Any],
-                    let flags = object["flags"] as? [Any]
-                else {
-                    return completion(
-                        [], self.failed(FlagError(key: errorKey, kind: .parse, status: nil)))
-                }
-                completion(flags.compactMap(FlagAnswer.init), nil)
-            }
-        }
-    }
-
-    /// choose-api's `Identification`, which the flag routes share.
-    private func identified(_ context: FlagContext) -> [String: Any] {
-        var identification: [String: Any] = ["sourceId": deps.sourceId]
+        var identification: [String: Any] = [:]
         if let userId = context.userId, !userId.isEmpty { identification["userId"] = userId }
         if let profileId = context.profileId, !profileId.isEmpty {
             identification["profileId"] = profileId
         }
-        return ["identification": identification, "device": deps.device]
+        var body: [String: Any] = [
+            "identification": identification, "device": deps.device, "exposure": false,
+        ]
+        if let names { body["names"] = names }
+        if let sessionId, !sessionId.isEmpty { body["sessionId"] = sessionId }
+        deps.post(body) { [weak self] reply in
+            guard let self else { return completion(nil, nil) }
+            switch reply {
+            case .failed(let kind, let status):
+                completion(nil, self.failed(FlagError(key: errorKey, kind: kind, status: status)))
+            case .answered(let data):
+                guard
+                    let object = Flags.json(data) as? [String: Any],
+                    let raw = object["flags"] as? [String: Any]
+                else {
+                    return completion(
+                        nil, self.failed(FlagError(key: errorKey, kind: .parse, status: nil)))
+                }
+                var flags: [String: FlagAnswer] = [:]
+                for (key, entry) in raw {
+                    if let answer = FlagAnswer(entry, key: key) { flags[key] = answer }
+                }
+                completion(flags, nil)
+            }
+        }
     }
 
-    /// The flag routes answer 400 unless the context names a visitor: a non-blank `userId`, or a
-    /// non-blank `profileId` with a `sourceId`. Checked here so the caller is told why, once per
-    /// key, instead of a 400 per call (S11).
+    private func who(_ context: FlagContext, _ sessionId: String?) -> ExposureQueue.Who {
+        ExposureQueue.Who(
+            userId: Flags.present(context.userId) ? context.userId : nil,
+            profileId: Flags.present(context.profileId) ? context.profileId : nil,
+            sessionId: sessionId)
+    }
+
+    /// The gateway answers 400 unless the context names a visitor: a non-blank `userId` or
+    /// `profileId`. Checked here so the caller is told why, once per key, instead of a 400 per call
+    /// (S11).
     private func answerable(_ context: FlagContext, key: String?) -> Bool {
-        if Flags.present(context.userId) { return true }
-        if Flags.present(context.profileId) && Flags.present(deps.sourceId) { return true }
+        if Flags.present(context.userId) || Flags.present(context.profileId) { return true }
         warnOnce(
             "identity:\(key ?? "")",
-            "flag \"\(key ?? "(allFlags)")\": context needs either userId, or profileId together "
-                + "with a sourceId configured on the client; returning the default")
+            "flag \"\(key ?? "(allFlags)")\": context needs a userId or a profileId; "
+                + "returning the default")
         return false
     }
 
@@ -560,27 +456,13 @@ final class Flags {
         return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
     }
 
-    // MARK: Cache
+    // MARK: Last-known answers
 
     private func cacheID(_ key: String, _ context: FlagContext) -> CacheID {
         if Flags.present(context.profileId) {
             return CacheID(key: key, profile: true, id: context.profileId)
         }
         return CacheID(key: key, profile: false, id: context.userId)
-    }
-
-    /// - Parameter exposing: the read must record an exposure, so an answer that came from a
-    ///   non-exposing `/flags/all` read is not served: the read goes to `/flags/evaluate` instead.
-    private func fresh(_ id: CacheID, exposing: Bool) -> FlagAnswer? {
-        guard stream.connected else { return nil }
-        let now = deps.now()
-        return locked {
-            guard let entry = cache[id], entry.trusted, entry.exposed || !exposing else { return nil }
-            if entry.started < connectedAt || now.timeIntervalSince(entry.at) > Flags.freshTTL {
-                return nil
-            }
-            return entry.answer
-        }
     }
 
     private func recall(_ id: CacheID) -> FlagAnswer? {
@@ -595,13 +477,10 @@ final class Flags {
         }
     }
 
-    private func remember(
-        _ id: CacheID, key: String, answer: FlagAnswer, started: Date, trusted: Bool, exposed: Bool
-    ) {
+    private func remember(_ id: CacheID, answer: FlagAnswer) {
         let at = deps.now()
         locked {
-            cache[id] = Entry(
-                key: key, answer: answer, at: at, started: started, trusted: trusted, exposed: exposed)
+            cache[id] = Entry(answer: answer, at: at)
             if cache.count > deps.cacheMax,
                 let oldest = cache.min(by: { $0.value.at < $1.value.at })?.key
             {
@@ -612,28 +491,6 @@ final class Flags {
 
     private func forget(_ id: CacheID) {
         locked { cache[id] = nil }
-    }
-
-    /// `[]` drops everything: an event that cannot be read cannot be trusted to name its keys.
-    private func drop(_ keys: [String]) {
-        locked {
-            for read in pending.values where keys.isEmpty || keys.contains(read.key) {
-                read.stale = true
-            }
-            if keys.isEmpty {
-                cache.removeAll()
-            } else {
-                cache = cache.filter { !keys.contains($0.value.key) }
-            }
-        }
-    }
-
-    private func streamState(_ connected: Bool) {
-        let now = deps.now()
-        locked {
-            if connected { connectedAt = now }
-            for read in pending.values { read.stale = true }
-        }
     }
 
     var cacheCount: Int { locked { cache.count } }
@@ -652,7 +509,7 @@ final class Flags {
         if first { IntemptLogger.shared.log(.warning, message) }
     }
 
-    /// A 401/403 is a misconfigured key that every later read repeats, so it is logged at error
+    /// A 401/403 is a misconfigured token that every later read repeats, so it is logged at error
     /// level once per client and at debug after.
     private func failed(_ error: FlagError) -> FlagError {
         let what =
@@ -664,8 +521,8 @@ final class Flags {
             }
             IntemptLogger.shared.log(
                 first ? .error : .debug,
-                "\(what). The service rejected API key prefix \(deps.keyPrefix) for source "
-                    + "\(deps.sourceId): check the key and that it belongs to this source.")
+                "\(what). The service rejected source token \(deps.keyPrefix): check that it is "
+                    + "the token of this app's source.")
         } else {
             IntemptLogger.shared.log(.debug, what)
         }

@@ -189,7 +189,11 @@ enum EventKeys {
 
     // MARK: Not in any iOS schema
 
-    /// The APNs device-token attribute name, which is PER SOURCE.
+    /// The APNs device-token attribute name. It used to be PER SOURCE (`apns_token_<sourceId>`);
+    /// the short source token carries no source id, so the SDK sends the bare prefix and the
+    /// gateway has to complete it. OPEN ITEM (SSDK-2 report): unverified against the gateway.
+    ///
+    /// Android (for the old, per-source shape):
     ///
     /// Mirrors the Android SDK exactly: `InstallOrUpgradeEvent.kt:45` builds
     /// `"fcm_token_" + config.sourceId`, because `AndroidSourceInitialization`
@@ -200,9 +204,7 @@ enum EventKeys {
     /// A flat `pushToken` — which an earlier version sent — matches nothing at
     /// all, and `destinations-processor` finds the attribute by the
     /// `apns_token_` prefix.
-    static func apnsToken(sourceId: String) -> String {
-        "apns_token_\(sourceId)"
-    }
+    static let apnsToken = "apns_token_"
 
     /// Push attribution. No iOS collection is provisioned for push events, so
     /// these names are ours until one exists.

@@ -5,64 +5,68 @@
 //  Copyright © 2026 Intempt Technologies, Inc.
 //  Licensed under the Apache License, Version 2.0.
 //
-//  No mixpanel-swift equivalent: Mixpanel authenticates with a flat project
-//  token. Intempt issues `prefix.secret` keys (auth/ApiKeyService.java:389-392,
-//  ApiKeyEntity.java:41) presented as HTTP Basic, matching intemptjs
-//  (autoTracker.module.ts:177-179).
-//
 import Foundation
 
-/// Parsed API key. The wire form is literally `prefix.secret`; the prefix is
-/// the lookup key server-side and the secret is hashed for comparison.
+/// The per-source token (contracts.md C-7.2b): 24 characters of lowercase Crockford base32, no
+/// prefix, no dots. It is opaque: org, project and source are resolved by the gateway, so the SDK
+/// reads nothing out of it and holds no other credential.
 struct IntemptCredentials: Equatable {
-    let prefix: String
-    let secret: String
+    private let token: String
 
-    /// Splits on the FIRST dot only — a secret may itself contain dots, and
-    /// truncating it would authenticate with a partial credential.
-    ///
-    /// Throws rather than crashing. The old Obj-C SDK called
-    /// `objectAtIndex:1` unguarded, so any key without a dot raised
-    /// NSRangeException and took the host app down (audit finding F-02).
-    init(apiKey: String) throws {
-        let parts = apiKey.split(
-            separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2,
-            !parts[0].isEmpty,
-            !parts[1].isEmpty
-        else {
-            // Length only — never key material. An Error carrying the raw key
-            // ends up in integrator logs and crash reporters.
-            throw IntemptError.malformedAPIKey(length: apiKey.count)
+    private static let shape = try! NSRegularExpression(pattern: "^[0-9a-hjkmnp-tv-z]{24}$")
+
+    /// Throws rather than crashing, and never echoes the input: an Error carrying a token ends up
+    /// in integrator logs and crash reporters.
+    init(token: String) throws {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        guard Self.shape.firstMatch(in: trimmed, range: range) != nil else {
+            throw IntemptError.malformedSourceToken(
+                reason: "expected the 24-character source token created with the source")
         }
-        prefix = String(parts[0])
-        secret = String(parts[1])
+        self.token = trimmed
     }
 
-    /// `Authorization: Basic base64(prefix:secret)`.
-    var basicAuthHeader: String {
-        let raw = "\(prefix):\(secret)"
-        return "Basic " + Data(raw.utf8).base64EncodedString()
+    var authorizationHeader: String { "Source " + token }
+
+    /// The mobile source type has the gateway check the caller's bundle id.
+    var appId: String? {
+        Self.appId(
+            bundleURL: Bundle.main.bundleURL, bundleIdentifier: Bundle.main.bundleIdentifier)
+    }
+
+    /// An app extension (notification service, share) runs with its own bundle id, which no source
+    /// lists in `appIds`; the host app's is the one the gateway knows. The host is the `.app` two
+    /// levels above `Host.app/PlugIns/Ext.appex`, and its id falls back to the extension's own when
+    /// it cannot be read, rather than sending nothing.
+    static func appId(
+        bundleURL: URL,
+        bundleIdentifier: String?,
+        hostBundleIdentifier: (URL) -> String? = { Bundle(url: $0)?.bundleIdentifier }
+    ) -> String? {
+        guard bundleURL.pathExtension == "appex" else { return bundleIdentifier }
+        let host = bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        return hostBundleIdentifier(host) ?? bundleIdentifier
+    }
+
+    /// Names the credential in logs and cache keys without revealing it: FNV-1a, 32 bits. Not a
+    /// security hash; 8 hex characters of a 120-bit secret identify nothing.
+    var fingerprint: String {
+        var hash: UInt32 = 2_166_136_261
+        for byte in token.utf8 { hash = (hash ^ UInt32(byte)) &* 16_777_619 }
+        let hex = String(hash, radix: 16)
+        return String(repeating: "0", count: 8 - hex.count) + hex
     }
 }
 
-// Redacted on purpose: `String(describing:)`, `dump()` and Mirror-based
-// logging would otherwise print the secret in plaintext.
-extension IntemptCredentials: CustomStringConvertible, CustomDebugStringConvertible {
-    var description: String {
-        "IntemptCredentials(prefix: \(prefix), secret: <redacted>)"
-    }
+// Redacted on purpose: `String(describing:)`, `dump()` and Mirror-based logging would otherwise
+// print the token in plaintext.
+extension IntemptCredentials: CustomStringConvertible, CustomDebugStringConvertible,
+    CustomReflectable
+{
+    var description: String { "IntemptCredentials(token: <redacted>, fingerprint: \(fingerprint))" }
     var debugDescription: String { description }
-}
-
-// CustomStringConvertible alone is NOT enough: `dump()` and any Mirror-based
-// logger walk stored properties directly and would print the secret. A test
-// caught this. Supplying a custom Mirror closes the reflection path too.
-extension IntemptCredentials: CustomReflectable {
     var customMirror: Mirror {
-        Mirror(
-            self,
-            children: ["prefix": prefix, "secret": "<redacted>"],
-            displayStyle: .struct)
+        Mirror(self, children: ["token": "<redacted>"], displayStyle: .struct)
     }
 }

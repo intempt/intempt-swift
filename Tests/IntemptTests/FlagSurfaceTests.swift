@@ -35,29 +35,21 @@ final class FlagSurfaceTests: IntemptTestCase {
         return out
     }
 
-    func testAFlagReadGoesToEvaluateNeverChooseApi() throws {
+    func testAFlagReadIsOneChooseCallWithoutExposure() throws {
         let (sdk, session) = try instance([
-            .json(200, #"{"key":"k","value":"B","variationId":4,"reason":"targeted"}"#)
+            .json(200, #"{"flags":{"k":{"value":"B","variationId":4,"valueType":"string","reason":"targeted"}}}"#)
         ])
         let result = detail(sdk)
-        XCTAssertEqual(paths(session), ["/v1/acme/projects/web/flags/evaluate"])
+        XCTAssertEqual(paths(session), ["/v1/choose"])
         XCTAssertEqual(result?.value, .string("B"))
         XCTAssertEqual(result?.reason, .targeted)
         XCTAssertEqual(result?.variationId, 4)
+        XCTAssertEqual(session.bodies.first?["names"] as? [String], ["k"])
+        XCTAssertEqual(session.bodies.first?["exposure"] as? Bool, false)
         XCTAssertEqual(session.bodies.first?["sessionId"] as? String, sdk.getSessionId())
-    }
-
-    func testAFlagReadOpensTheStreamWithTheSameAuth() throws {
-        let (sdk, session) = try instance([.json(200, #"{"key":"k","value":true}"#)])
-        _ = detail(sdk, default: .bool(false))
-        let stream = try XCTUnwrap(session.streamRequests.first)
-        XCTAssertEqual(stream.url?.path, "/v1/acme/projects/web/flags/stream")
-        XCTAssertEqual(stream.httpMethod, "GET")
-        XCTAssertEqual(stream.value(forHTTPHeaderField: "Accept"), "text/event-stream")
         XCTAssertEqual(
-            stream.value(forHTTPHeaderField: "Authorization"),
-            session.requests.first?.value(forHTTPHeaderField: "Authorization"))
-        XCTAssertEqual(stream.timeoutInterval, Network.streamIdleTimeout)
+            session.requests.first?.value(forHTTPHeaderField: "Authorization"),
+            "Source 0123456789abcdefghjkmnpq")
     }
 
     func testFlagAndChooseReadsTimeOutAfter2s() throws {
@@ -81,13 +73,21 @@ final class FlagSurfaceTests: IntemptTestCase {
         XCTAssertEqual(calls.errors, [FlagError(key: "k", kind: .auth, status: 401)])
     }
 
-    func testA404IsFlagNotFound() throws {
+    func testA404OnChooseIsAGeneralErrorNotAMissingFlag() throws {
         let (sdk, _) = try instance([.status(404)])
+        let result = detail(sdk)
+        XCTAssertEqual(result?.errorCode, .general)
+        XCTAssertEqual(result?.error, FlagError(key: "k", kind: .badRequest, status: 404))
+    }
+
+    func testAKeyTheAnswerLeavesOutIsFlagNotFound() throws {
+        let (sdk, _) = try instance([.json(200, #"{"flags":{}}"#)])
         XCTAssertEqual(detail(sdk)?.errorCode, .flagNotFound)
     }
 
-    func testDisableExposureReadsThroughAll() throws {
-        let (sdk, session) = try instance([.json(200, #"{"flags":[{"key":"k","value":true}]}"#)])
+    func testDisableExposureReadsThroughChooseAndSendsNoExposure() throws {
+        let (sdk, session) = try instance(
+            [.json(200, #"{"flags":{"k":{"value":true,"variationId":2}}}"#)], fallback: .status(202))
         let done = expectation(description: "boolVariation")
         var value: Bool?
         sdk.boolVariation(key: "k", defaultValue: false, disableExposure: true) {
@@ -96,12 +96,12 @@ final class FlagSurfaceTests: IntemptTestCase {
         }
         wait(for: [done], timeout: 2)
         XCTAssertEqual(value, true)
-        XCTAssertEqual(paths(session), ["/v1/acme/projects/web/flags/all"])
-        XCTAssertEqual(session.bodies.first?["keys"] as? [String], ["k"])
+        XCTAssertEqual(paths(session), ["/v1/choose"])
+        XCTAssertEqual(session.bodies.first?["names"] as? [String], ["k"])
     }
 
     func testTypedReadsNeverCoerce() throws {
-        let (sdk, _) = try instance([.json(200, #"{"key":"k","value":"true"}"#)])
+        let (sdk, _) = try instance([.json(200, #"{"flags":{"k":{"value":"true"}}}"#)])
         let done = expectation(description: "boolVariation")
         sdk.boolVariation(key: "k", defaultValue: false) {
             XCTAssertFalse($0)
@@ -111,7 +111,7 @@ final class FlagSurfaceTests: IntemptTestCase {
     }
 
     func testJsonVariationAcceptsAnArray() throws {
-        let (sdk, _) = try instance([.json(200, #"{"key":"k","value":[1],"valueType":"json"}"#)])
+        let (sdk, _) = try instance([.json(200, #"{"flags":{"k":{"value":[1],"valueType":"json"}}}"#)])
         let done = expectation(description: "jsonVariation")
         sdk.jsonVariation(key: "k", defaultValue: .object([:])) {
             XCTAssertEqual($0, .array([.number(1)]))
@@ -120,10 +120,9 @@ final class FlagSurfaceTests: IntemptTestCase {
         wait(for: [done], timeout: 2)
     }
 
-    func testAllFlagsReadsAllAndExposesOnFirstRead() throws {
+    func testAllFlagsAsksChooseWithoutNamesAndReadsTheMap() throws {
         let (sdk, session) = try instance(
-            [.json(200, #"{"flags":[{"key":"a","value":true,"variationId":5}]}"#)],
-            fallback: .status(202))
+            [.json(200, #"{"flags":{"a":{"value":true,"variationId":5}}}"#)], fallback: .status(202))
         let done = expectation(description: "allFlags")
         var values: FlagValues?
         sdk.allFlags {
@@ -131,13 +130,9 @@ final class FlagSurfaceTests: IntemptTestCase {
             done.fulfill()
         }
         wait(for: [done], timeout: 2)
-        XCTAssertEqual(paths(session), ["/v1/acme/projects/web/flags/all"])
+        XCTAssertEqual(paths(session), ["/v1/choose"])
+        XCTAssertNil(session.bodies.first?["names"])
         XCTAssertEqual(values?["a"], .bool(true))
-        _ = values?["a"]
-        XCTAssertEqual(
-            paths(session),
-            ["/v1/acme/projects/web/flags/all", "/v1/acme/projects/web/flags/expose"])
-        XCTAssertEqual(session.bodies.last?["variationId"] as? Int, 5)
     }
 
     func testChooseReadsChooseApiWithNames() throws {
@@ -151,7 +146,7 @@ final class FlagSurfaceTests: IntemptTestCase {
             done.fulfill()
         }
         wait(for: [done], timeout: 2)
-        XCTAssertEqual(paths(session), ["/v1/acme/projects/web/optimization/choose-api"])
+        XCTAssertEqual(paths(session), ["/v1/choose"])
         XCTAssertEqual(session.bodies.first?["names"] as? [String], ["hero"])
         XCTAssertEqual(
             (session.bodies.first?["identification"] as? [String: Any])?["profileId"] as? String,

@@ -7,12 +7,11 @@ final class E2EFeedProbeTests: XCTestCase {
     private func env(_ k: String) -> String { ProcessInfo.processInfo.environment[k] ?? "" }
 
     func testBothDemoAppFeedsReturnProductsThroughTheSDK() throws {
-        let key = env("INTEMPT_API_KEY")
+        let key = env("INTEMPT_SOURCE_TOKEN")
         try XCTSkipIf(key.isEmpty, "live credentials not present")
 
         let instance = try IntemptInstance.initialize(
-            apiKey: key, orgId: env("INTEMPT_ORG_ID"),
-            projectId: env("INTEMPT_PROJECT_ID"), sourceId: env("INTEMPT_SOURCE_ID"),
+            token: key,
             instanceName: "e2e-feed-probe")
 
         // Music.ly: profile-input feed, no productId — the home screen case.

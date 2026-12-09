@@ -16,8 +16,7 @@ final class PersonalizationTests: IntemptTestCase {
         session = MockSession(replies: replies, fallback: fallback)
         return Personalization(
             network: Network(session: session),
-            credentials: try! IntemptCredentials(apiKey: "pfx.secret"),
-            orgId: "acme", projectId: "web", sourceId: "42")
+            credentials: try! IntemptCredentials(token: "0123456789abcdefghjkmnpq"))
     }
 
     // Captured verbatim from POST /optimization/choose-web on the linea project.
@@ -93,7 +92,7 @@ final class PersonalizationTests: IntemptTestCase {
         XCTAssertEqual(body["id"] as? String, "pr_1")
         XCTAssertEqual(body["type"] as? String, "profile")
         XCTAssertNil(body["profileId"], "FeedRequest has no profileId field; the server ignores it")
-        XCTAssertEqual(body["sourceId"] as? String, "42")
+        XCTAssertNil(body["sourceId"], "the source is the token, not a body field")
         XCTAssertEqual(body["limit"] as? Int, 3)
     }
 
@@ -106,7 +105,7 @@ final class PersonalizationTests: IntemptTestCase {
         wait(for: [done], timeout: 2)
         XCTAssertEqual(
             session.requests[0].url?.absoluteString,
-            "https://api.intempt.com/v1/acme/projects/web/feeds/5258/data")
+            "https://api.intempt.com/v1/feeds/5258/data")
     }
 
     /// `limit: 0` returns nothing, so a caller that forgets to set a count gets

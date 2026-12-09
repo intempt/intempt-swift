@@ -85,7 +85,7 @@ final class SessionLifecycleTests: IntemptTestCase {
     /// transition and the first tracked event belong to that session and must not start another.
     func testInitializeStartsASessionWithoutATrackedEvent() throws {
         let instance = try IntemptInstance.initialize(
-            apiKey: "pfx.secret", orgId: "o", projectId: "p", sourceId: "s",
+            token: "0123456789abcdefghjkmnpq",
             instanceName: "int5604-\(UUID().uuidString)")
         defer { instance.db.deleteAll(.events) }
 
