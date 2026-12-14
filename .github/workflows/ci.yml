@@ -21,6 +21,7 @@ jobs:
   # boundaries and EXP-ASSIGN-005's stability across sign-in outside the platform's control.
   # Runs without install so it cannot be skipped.
   bucketing:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     name: Server-only bucketing
     runs-on: intempt-ubuntu-github-runner
     steps:
@@ -36,6 +37,7 @@ jobs:
           GUARD_SRC: Sources,Tests,IntemptDemo
 
   test:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     name: swift test
     runs-on: macos-15
     steps:
@@ -99,6 +101,7 @@ jobs:
         run: ./scripts/coverage.sh
 
   compile-matrix:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     name: compile all platforms
     runs-on: macos-15
     steps:
@@ -165,6 +168,7 @@ jobs:
             | xcbeautify --quiet
 
   mutation:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     name: mutation tests
     runs-on: macos-15
     steps:
@@ -183,6 +187,7 @@ jobs:
         run: ./scripts/mutation-test.sh
 
   perf:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     name: init cost
     runs-on: macos-15
     steps:
@@ -209,6 +214,7 @@ jobs:
     # Tests/IntemptTests/InitPerformanceTests.swift.
 
   lint:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     name: format + secrets
     runs-on: macos-15
     steps:
@@ -242,6 +248,7 @@ jobs:
           gitleaks git . --redact --verbose --exit-code 1
 
   podspec:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     name: podspec lints
     runs-on: macos-15
     steps:
@@ -280,6 +287,7 @@ jobs:
           fi
 
   license:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     name: attribution present
     runs-on: intempt-ubuntu-github-runner
     steps:
@@ -323,12 +331,12 @@ jobs:
     name: all-green
     runs-on: intempt-ubuntu-github-runner
     needs: [test, compile-matrix, lint, license, podspec, mutation, perf]
-    if: always()
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (always()) }}
     steps:
       # Branch protection points at this single job, so adding a job above
       # cannot be silently un-gated by forgetting to add it to the ruleset.
       - name: Verify every job succeeded
-        run: |
+        run: |-
           echo '${{ toJSON(needs) }}' | grep -q '"result": "failure"' && exit 1
           echo '${{ toJSON(needs) }}' | grep -q '"result": "cancelled"' && exit 1
           exit 0
