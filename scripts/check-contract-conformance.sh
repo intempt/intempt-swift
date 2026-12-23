@@ -30,6 +30,7 @@ INSTANCE_METHODS=(
     onFlagError onDeliveryFailure
     boolVariation stringVariation numberVariation jsonVariation
     waitForInitialization
+    handle
 )
 
 AUTOCAPTURE_MEMBERS=(configure start stop isRunning)

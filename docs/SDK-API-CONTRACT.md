@@ -196,6 +196,16 @@ user-level identifier precedes the account-level one.
 
 All attribute and data maps take typed values, not strings.
 
+### Deep links (mobile)
+
+```
+handle(url) -> Bool
+```
+
+Queues `Deep link opened` when the link has an allow-listed campaign parameter: `gclid`, `gbraid`, `wbraid`,
+`fbclid`, `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`. `data` holds those values and `url` without
+query, fragment or credentials. The SDK does not classify the link.
+
 ### Commerce
 
 ```

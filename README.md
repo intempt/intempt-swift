@@ -111,6 +111,22 @@ intempt.productAdd(productId: String, quantity: Int)
 intempt.productOrdered(products: [(productId: String, quantity: Int)])
 ```
 
+### Deep links
+
+```swift
+ContentView()
+    .onOpenURL { url in intempt.handle(url: url) }   // custom schemes and universal links
+```
+
+In a UIKit app, call `handle(url:)` from `scene(_:willConnectTo:options:)`, `scene(_:continue:)` and
+`scene(_:openURLContexts:)`, or from `application(_:open:options:)` and
+`application(_:continue:restorationHandler:)`. Call `initialize` at app start, before the first link arrives.
+
+A link with campaign parameters (`utm_source`, `utm_medium`, `utm_campaign`, `utm_content`, `gclid`, `gbraid`,
+`wbraid`, `fbclid`) is queued as `Deep link opened`, and the call returns true. Other links are ignored. Only
+those parameters and the scheme, host and path are sent; a value over 512 characters is dropped. A token in the
+path is sent with it, so do not pass links that carry secrets in their path.
+
 ### Recommendations
 
 ```swift

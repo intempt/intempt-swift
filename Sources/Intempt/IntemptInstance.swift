@@ -134,6 +134,9 @@ public final class IntemptInstance {
     private let store: UserDefaults
     private let optOutKey: String
 
+    private let linkLock = ReadWriteLock(label: "com.intempt.deeplink")
+    private var lastLink: (url: URL, at: Date)?
+
     /// Whether this instance lets Intempt derive country, region and city from the address its
     /// requests arrive on.
     ///
@@ -401,6 +404,27 @@ public final class IntemptInstance {
             allOK = allOK && ok
         }
         return allOK
+    }
+
+    // MARK: - Deep links
+
+    /// Reports a link that opened the app, when it carries campaign parameters. Call it with the
+    /// universal links and URL scheme links your app receives. It does not consume or route the link.
+    ///
+    /// Only the parameters in `DeepLink.allowed` and the scheme, host and path are sent.
+    ///
+    /// - Returns: true if an event was queued.
+    @discardableResult
+    public func handle(url: URL) -> Bool {
+        guard !hasOptedOut(), let link = DeepLink(url) else { return false }
+        // Two app callbacks can deliver one link.
+        let repeated: Bool = linkLock.write {
+            let now = Date()
+            if let last = lastLink, last.url == url, now.timeIntervalSince(last.at) < 2 { return true }
+            lastLink = (url, now)
+            return false
+        }
+        return repeated ? false : track(eventTitle: EventNames.deepLinkOpened, data: link.data)
     }
 
     // MARK: - Consent

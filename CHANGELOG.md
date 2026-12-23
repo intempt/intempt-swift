@@ -5,6 +5,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `handle(url:)`: pass it the universal links and URL scheme links that open your app. Links with campaign
+  parameters (`utm_source`, `utm_medium`, `utm_campaign`, `utm_content`, `gclid`, `gbraid`, `wbraid`, `fbclid`) are
+  reported as `Deep link opened`. Only those parameters and the scheme, host and path are sent. No IDFA, no
+  tracking prompt, no method swizzling.
+
 ### Fixed
 
 - Opting out now lasts across app launches. Before, `optOut()` and `consent(action: .reject, ...)` were forgotten
