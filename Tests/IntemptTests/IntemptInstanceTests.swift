@@ -28,6 +28,62 @@ final class IntemptInstanceTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    // MARK: - Opt-out across launches
+
+    /// The same store, directory and instance name is what a relaunched app sees.
+    private func relaunch(_ name: String) throws -> IntemptInstance {
+        try IntemptInstance.makeForTesting(instanceName: name, store: defaults, databaseDirectory: tmp)
+    }
+
+    func testOptOutSurvivesRestart() throws {
+        try relaunch("p").optOut()
+
+        let second = try relaunch("p")
+
+        XCTAssertTrue(second.hasOptedOut())
+        XCTAssertFalse(second.track(eventTitle: "after-restart"))
+        XCTAssertEqual(second.queuedEventCount(), 0)
+    }
+
+    func testRestartedOptedOutInstanceQueuesNoSessionStart() throws {
+        try relaunch("s").optOut()
+
+        let second = try relaunch("s")
+        second.automaticEvents = AutomaticEventOptions(sessions: true)
+
+        XCTAssertFalse(second.track(eventTitle: "after-restart"))
+        XCTAssertEqual(second.queuedEventCount(), 0)
+    }
+
+    func testConsentRejectSurvivesRestart() throws {
+        try relaunch("c").consent(action: .reject, validUntil: 0)
+
+        XCTAssertTrue(try relaunch("c").hasOptedOut())
+    }
+
+    func testOptInIsRememberedAfterRestart() throws {
+        let first = try relaunch("i")
+        first.optOut()
+        first.optIn()
+
+        XCTAssertFalse(try relaunch("i").hasOptedOut())
+    }
+
+    func testLogOutAndResetKeepTheOptOut() throws {
+        let first = try relaunch("l")
+        first.optOut()
+        first.logOut()
+        first.reset()
+
+        XCTAssertTrue(try relaunch("l").hasOptedOut())
+    }
+
+    func testOptOutIsPerInstance() throws {
+        try relaunch("a").optOut()
+
+        XCTAssertFalse(try relaunch("b").hasOptedOut())
+    }
+
     // MARK: - initialize
 
     /// A second initialize with a different geolocation flag used to return the cached

@@ -3,6 +3,15 @@
 All notable changes to the Intempt Swift SDK are documented here. This project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Opting out now lasts across app launches. Before, `optOut()` and `consent(action: .reject, ...)` were forgotten
+  when the app restarted, and the SDK started collecting again. Earlier versions did not store the choice, so this
+  update cannot restore it: if your app stores the user's refusal, call `optOut()` once after `initialize` on the
+  first launch of this version.
+
 ## [1.0.1] - 2026-12-13
 
 No functional change since 1.0.0, which was never published; 1.0.1 is the first published version of the 1.x line and contains everything listed under 1.0.0.

@@ -131,6 +131,8 @@ public final class IntemptInstance {
     /// Sole owner of mutable state. Every public method funnels through it.
     private let stateQueue: DispatchQueue
     private var optedOut = false
+    private let store: UserDefaults
+    private let optOutKey: String
 
     /// Whether this instance lets Intempt derive country, region and city from the address its
     /// requests arrive on.
@@ -152,6 +154,10 @@ public final class IntemptInstance {
         self.credentials = credentials
         self.useIPAddressForGeolocation = useIPAddressForGeolocation
         self.instanceName = instanceName
+        // Read before anything can emit, so a stored refusal covers the launch events too.
+        self.store = storeOverride
+        self.optOutKey = "com.intempt.optedOut.\(instanceName)"
+        self.optedOut = storeOverride.bool(forKey: optOutKey)
         self.stateQueue = DispatchQueue(label: "com.intempt.instance.\(instanceName)", qos: .utility)
         self.identity = IdentityManager(namespace: instanceName, store: storeOverride)
         let db = IntemptDB(namespace: instanceName, directoryOverride: databaseDirectory)
@@ -280,16 +286,21 @@ public final class IntemptInstance {
     /// evidence of the user's decision and must still reach the server.
     /// Purging them would mean a withdrawal is never recorded anywhere — a
     /// test caught exactly that.
+    /// The choice is stored per instance name and holds across launches until `optIn()`.
     public func optOut() {
         stateQueue.sync {
             optedOut = true
+            store.set(true, forKey: optOutKey)
             db.deleteAll(.events)
             identity.reset()
         }
     }
 
     public func optIn() {
-        stateQueue.sync { optedOut = false }
+        stateQueue.sync {
+            optedOut = false
+            store.removeObject(forKey: optOutKey)
+        }
     }
 
     // MARK: - Lifecycle

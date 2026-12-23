@@ -255,6 +255,9 @@ intempt.logOut()          // rotate anonymous identity
 intempt.reset()           // new identity, empty queue
 ```
 
+The opt-out is stored per instance name and holds across app launches until `optIn()` or
+`consent(action: .accept, ...)`.
+
 ### Geolocation
 
 ```swift

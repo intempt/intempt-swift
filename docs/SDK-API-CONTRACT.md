@@ -260,6 +260,8 @@ rather than on which side was cheaper to move. Swift and Android change.
 leaves events collected before the objection to be uploaded after it. Queued **consent**
 records are deliberately preserved — they are the evidence of the user's decision.
 
+An opt-out MUST hold across app launches until `optIn()`.
+
 ## Delivery
 
 ```
