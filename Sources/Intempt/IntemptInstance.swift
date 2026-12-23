@@ -131,6 +131,11 @@ public final class IntemptInstance {
     /// Sole owner of mutable state. Every public method funnels through it.
     private let stateQueue: DispatchQueue
     private var optedOut = false
+    private let store: UserDefaults
+    private let optOutKey: String
+
+    private let linkLock = ReadWriteLock(label: "com.intempt.deeplink")
+    private var lastLink: (url: URL, at: Date)?
 
     /// Whether this instance lets Intempt derive country, region and city from the address its
     /// requests arrive on.
@@ -152,6 +157,10 @@ public final class IntemptInstance {
         self.credentials = credentials
         self.useIPAddressForGeolocation = useIPAddressForGeolocation
         self.instanceName = instanceName
+        // Read before anything can emit, so a stored refusal covers the launch events too.
+        self.store = storeOverride
+        self.optOutKey = "com.intempt.optedOut.\(instanceName)"
+        self.optedOut = storeOverride.bool(forKey: optOutKey)
         self.stateQueue = DispatchQueue(label: "com.intempt.instance.\(instanceName)", qos: .utility)
         self.identity = IdentityManager(namespace: instanceName, store: storeOverride)
         let db = IntemptDB(namespace: instanceName, directoryOverride: databaseDirectory)
@@ -189,6 +198,8 @@ public final class IntemptInstance {
         // a report leave after `optOut()` had already returned.
         self.pushWebhook.isPermitted = { [weak self] in self?.hasOptedOut() == false }
         self.flusher.isPermitted = { [weak self] in self?.hasOptedOut() == false }
+        // `!= true`: `deinit` flushes the queue when `self` already reads nil, and `optOut()` has emptied it.
+        self.exposures.isPermitted = { [weak self] in self?.hasOptedOut() != true }
 
         // `automatic` needs to call back into `self`, so it is built after all
         // stored properties are initialised and captures self weakly.
@@ -280,16 +291,22 @@ public final class IntemptInstance {
     /// evidence of the user's decision and must still reach the server.
     /// Purging them would mean a withdrawal is never recorded anywhere — a
     /// test caught exactly that.
+    /// The choice is stored per instance name and holds across launches until `optIn()`.
     public func optOut() {
         stateQueue.sync {
             optedOut = true
+            store.set(true, forKey: optOutKey)
             db.deleteAll(.events)
+            exposures.clear()
             identity.reset()
         }
     }
 
     public func optIn() {
-        stateQueue.sync { optedOut = false }
+        stateQueue.sync {
+            optedOut = false
+            store.removeObject(forKey: optOutKey)
+        }
     }
 
     // MARK: - Lifecycle
@@ -390,6 +407,27 @@ public final class IntemptInstance {
             allOK = allOK && ok
         }
         return allOK
+    }
+
+    // MARK: - Deep links
+
+    /// Reports a link that opened the app, when it carries campaign parameters. Call it with the
+    /// universal links and URL scheme links your app receives. It does not consume or route the link.
+    ///
+    /// Only the parameters in `DeepLink.allowed` and the scheme, host and path are sent.
+    ///
+    /// - Returns: true if an event was queued.
+    @discardableResult
+    public func handle(url: URL) -> Bool {
+        guard !hasOptedOut(), let link = DeepLink(url) else { return false }
+        // Two app callbacks can deliver one link.
+        let repeated: Bool = linkLock.write {
+            let now = Date()
+            if let last = lastLink, last.url == url, now.timeIntervalSince(last.at) < 2 { return true }
+            lastLink = (url, now)
+            return false
+        }
+        return repeated ? false : track(eventTitle: EventNames.deepLinkOpened, data: link.data)
     }
 
     // MARK: - Consent

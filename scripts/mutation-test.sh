@@ -39,6 +39,7 @@ declare -a SURVIVORS
 
 # file | search | replace | invariant it breaks
 MUTANTS=(
+"Sources/Intempt/IntemptInstance.swift|self.optedOut = storeOverride.bool(forKey: optOutKey)|_ = optOutKey|an opt-out must survive a restart; an instance that forgets it starts collecting again"
 "Sources/Intempt/IntemptCredentials.swift|{24}|{1,24}|the source token is exactly 24 characters; a shorter or longer string must be refused as malformed, not sent"
 "Sources/Intempt/RetryPolicy.swift|case .transport: return .keepForNextFlush|case .transport: return .drop(.dropped)|a batch that never reached the server must be KEPT for the next flush; dropping it loses every event recorded offline (INT-7436)"
 "Sources/Intempt/Flush.swift|if self.transportReported.insert(head).inserted {|if true {|a kept batch is reported once, not on every flush an offline device attempts (INT-7444)"

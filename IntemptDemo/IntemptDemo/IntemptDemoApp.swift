@@ -25,6 +25,7 @@ struct IntemptDemoApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .onOpenURL { url in Intempt.shared?.handle(url: url) }
         }
     }
 }

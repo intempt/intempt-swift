@@ -196,6 +196,16 @@ user-level identifier precedes the account-level one.
 
 All attribute and data maps take typed values, not strings.
 
+### Deep links (mobile)
+
+```
+handle(url) -> Bool
+```
+
+Queues `Deep link opened` when the link has an allow-listed campaign parameter: `gclid`, `gbraid`, `wbraid`,
+`fbclid`, `utm_source`, `utm_medium`, `utm_campaign`, `utm_content`. `data` holds those values and `url` without
+query, fragment or credentials. The SDK does not classify the link.
+
 ### Commerce
 
 ```
@@ -259,6 +269,8 @@ rather than on which side was cheaper to move. Swift and Android change.
 `optOut()` MUST discard already-queued events, not merely set a flag. Setting a flag
 leaves events collected before the objection to be uploaded after it. Queued **consent**
 records are deliberately preserved — they are the evidence of the user's decision.
+
+An opt-out MUST hold across app launches until `optIn()`.
 
 ## Delivery
 

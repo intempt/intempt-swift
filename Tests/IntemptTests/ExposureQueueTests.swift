@@ -46,6 +46,37 @@ final class ExposureQueueTests: XCTestCase {
         XCTAssertEqual(items[1]["variantKey"] as? String, "blue")
     }
 
+    func testNothingIsRecordedWhileNotPermitted() {
+        let h = Harness()
+        h.queue.isPermitted = { false }
+        h.queue.add(who, .flag(key: "a", variationId: 1))
+        XCTAssertTrue(h.timers.isEmpty)
+
+        h.queue.isPermitted = { true }
+        h.queue.flush()
+        XCTAssertTrue(h.bodies.isEmpty)
+    }
+
+    func testAQueuedExposureIsNotSentOnceNotPermitted() {
+        let h = Harness()
+        h.queue.add(who, .flag(key: "a", variationId: 1))
+        h.queue.isPermitted = { false }
+        h.queue.flush()
+        XCTAssertTrue(h.bodies.isEmpty)
+    }
+
+    func testClearDropsTheQueueAndTheDedupe() {
+        let h = Harness()
+        h.queue.add(who, .flag(key: "a", variationId: 1))
+        h.queue.clear()
+        h.queue.flush()
+        XCTAssertTrue(h.bodies.isEmpty)
+
+        h.queue.add(who, .flag(key: "a", variationId: 1))
+        h.queue.flush()
+        XCTAssertEqual(h.bodies.count, 1)
+    }
+
     func testAnEmptyFlushSendsNothing() {
         let h = Harness()
         h.queue.flush()

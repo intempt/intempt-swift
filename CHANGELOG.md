@@ -3,6 +3,24 @@
 All notable changes to the Intempt Swift SDK are documented here. This project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `handle(url:)`: pass it the universal links and URL scheme links that open your app. Links with campaign
+  parameters (`utm_source`, `utm_medium`, `utm_campaign`, `utm_content`, `gclid`, `gbraid`, `wbraid`, `fbclid`) are
+  reported as `Deep link opened`. Only those parameters and the scheme, host and path are sent. No IDFA, no
+  tracking prompt, no method swizzling.
+
+### Fixed
+
+- Opting out now lasts across app launches. Before, `optOut()` and `consent(action: .reject, ...)` were forgotten
+  when the app restarted, and the SDK started collecting again. Earlier versions did not store the choice, so this
+  update cannot restore it: if your app stores the user's refusal, call `optOut()` once after `initialize` on the
+  first launch of this version.
+- No exposure is sent while opted out, and `optOut()` drops the ones still queued. Flag and `choose` reads still
+  work and still send the profile id.
+
 ## [1.0.1] - 2026-12-13
 
 No functional change since 1.0.0, which was never published; 1.0.1 is the first published version of the 1.x line and contains everything listed under 1.0.0.

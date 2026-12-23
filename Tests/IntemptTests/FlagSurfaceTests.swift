@@ -85,6 +85,34 @@ final class FlagSurfaceTests: IntemptTestCase {
         XCTAssertEqual(detail(sdk)?.errorCode, .flagNotFound)
     }
 
+    private static let served = MockSession.Reply.json(200, #"{"flags":{"k":{"value":true,"variationId":2}}}"#)
+
+    /// Longer than the exposure queue's 1 s send interval.
+    private func passTheSendInterval() {
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+    }
+
+    func testAnOptedOutReadSendsNoExposure() throws {
+        let (sdk, session) = try instance([Self.served], fallback: .status(202))
+        sdk.optOut()
+
+        XCTAssertEqual(detail(sdk, default: .bool(false))?.value, .bool(true))
+        passTheSendInterval()
+
+        XCTAssertEqual(paths(session), ["/v1/choose"])
+    }
+
+    func testOptOutDropsAnExposureStillQueued() throws {
+        let (sdk, session) = try instance([Self.served], fallback: .status(202))
+        _ = detail(sdk, default: .bool(false))
+
+        sdk.optOut()
+        sdk.optIn()
+        passTheSendInterval()
+
+        XCTAssertEqual(paths(session), ["/v1/choose"])
+    }
+
     func testDisableExposureReadsThroughChooseAndSendsNoExposure() throws {
         let (sdk, session) = try instance(
             [.json(200, #"{"flags":{"k":{"value":true,"variationId":2}}}"#)], fallback: .status(202))

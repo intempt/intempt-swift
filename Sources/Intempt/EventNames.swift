@@ -80,6 +80,10 @@ enum EventNames {
     /// and produce a name no existing report filters on.
     static let sessionStart = "Session start"
 
+    // MARK: Deep links
+
+    static let deepLinkOpened = "Deep link opened"
+
     // MARK: Native-only lifecycle
 
     /// iOS `AppInstallUpgrade` collection. One title covers both, matching the
