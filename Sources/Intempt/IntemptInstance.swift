@@ -198,6 +198,8 @@ public final class IntemptInstance {
         // a report leave after `optOut()` had already returned.
         self.pushWebhook.isPermitted = { [weak self] in self?.hasOptedOut() == false }
         self.flusher.isPermitted = { [weak self] in self?.hasOptedOut() == false }
+        // `!= true`: `deinit` flushes the queue when `self` already reads nil, and `optOut()` has emptied it.
+        self.exposures.isPermitted = { [weak self] in self?.hasOptedOut() != true }
 
         // `automatic` needs to call back into `self`, so it is built after all
         // stored properties are initialised and captures self weakly.
@@ -295,6 +297,7 @@ public final class IntemptInstance {
             optedOut = true
             store.set(true, forKey: optOutKey)
             db.deleteAll(.events)
+            exposures.clear()
             identity.reset()
         }
     }

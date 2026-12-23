@@ -18,6 +18,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when the app restarted, and the SDK started collecting again. Earlier versions did not store the choice, so this
   update cannot restore it: if your app stores the user's refusal, call `optOut()` once after `initialize` on the
   first launch of this version.
+- No exposure is sent while opted out, and `optOut()` drops the ones still queued. Flag and `choose` reads still
+  work and still send the profile id.
 
 ## [1.0.1] - 2026-12-13
 

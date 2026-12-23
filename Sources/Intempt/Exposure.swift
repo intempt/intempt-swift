@@ -54,6 +54,9 @@ final class ExposureQueue {
         var items: [Item] = []
     }
 
+    /// Asked when an exposure is recorded and again before a batch is sent: false once the user opted out.
+    var isPermitted: () -> Bool = { true }
+
     private let deps: Deps
     private let lock = NSLock()
     private var groups: [Who: Group] = [:]
@@ -69,6 +72,7 @@ final class ExposureQueue {
 
     /// Dropped when this session already reported the same flag variation or experience variant.
     func add(_ who: Who, _ item: Item) {
+        guard isPermitted() else { return }
         var full: Group?
         var arm = false
         lock.lock()
@@ -121,6 +125,15 @@ final class ExposureQueue {
         pending.forEach(send)
     }
 
+    /// Drops everything queued and forgets what was reported.
+    func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        groups.removeAll()
+        order.removeAll()
+        seen.removeAll()
+    }
+
     func close() {
         flush()
         lock.lock()
@@ -129,6 +142,7 @@ final class ExposureQueue {
     }
 
     private func send(_ group: Group) {
+        guard isPermitted() else { return }
         var identification: [String: Any] = [:]
         if let userId = group.who.userId, !userId.isEmpty { identification["userId"] = userId }
         if let profileId = group.who.profileId, !profileId.isEmpty {
